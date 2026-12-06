@@ -492,7 +492,7 @@
     .stat-chip { padding: 4px 9px; font-size: .74rem; }
     .meta-line { font-size: .73rem; gap: 6px; }
     .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; margin-bottom: 10px; }
-    .topo-stage { height: clamp(460px, 64dvh, 660px); min-height: 420px; border-radius: 14px; }
+    .topo-stage { height: clamp(410px, 56dvh, 580px); min-height: 390px; border-radius: 14px; }
     .topo-hud-top { top: 8px; left: 8px; right: 8px; justify-content: flex-end; }
     #topo-hint, .topo-legend { display: none; }
     .topo-hud-right { gap: 5px; }
@@ -549,12 +549,12 @@
   .admin-modal-card input:focus { outline: none; border-color: var(--accent); }
   .admin-modal-err { min-height: 1.1em; font-size: .78rem; color: #fda4af; }
   .mobile-focus-bar {
-    position: absolute; left: 10px; right: 10px; bottom: 52px; z-index: 8;
+    margin-top: 8px;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px 8px 12px; border-radius: 12px;
-    background: rgba(11, 19, 32, 0.94); backdrop-filter: blur(12px);
+    padding: 9px 10px 9px 12px; border-radius: 12px;
+    background: rgba(13, 22, 36, 0.96);
     border: 1px solid rgba(91, 180, 248, 0.45);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .mobile-focus-bar[hidden] { display: none; }
   .mobile-focus-info { min-width: 0; flex: 1; }
@@ -630,16 +630,6 @@
       </div>
     </div>
     <div class="canvas-pop" id="canvas-pop" hidden></div>
-    <div class="mobile-focus-bar" id="mobile-focus-bar" hidden>
-      <div class="mobile-focus-info">
-        <div class="mobile-focus-title" id="mfb-title"></div>
-        <div class="mobile-focus-sub" id="mfb-sub"></div>
-      </div>
-      <div class="mobile-focus-actions">
-        <button type="button" class="btn btn-primary btn-xs" id="mfb-open">查看详情 →</button>
-        <button type="button" class="btn btn-ghost btn-xs" id="mfb-close" aria-label="取消高亮">✕</button>
-      </div>
-    </div>
     <svg class="topo-svg" id="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="topo-legend" aria-hidden="true">
       <span><i class="legend-dash"></i>入口流量</span>
@@ -654,6 +644,16 @@
       <button type="button" id="zoom-fit" title="自适应居中">⌖</button>
     </div>
   </section>
+  <div class="mobile-focus-bar" id="mobile-focus-bar" hidden>
+    <div class="mobile-focus-info">
+      <div class="mobile-focus-title" id="mfb-title"></div>
+      <div class="mobile-focus-sub" id="mfb-sub"></div>
+    </div>
+    <div class="mobile-focus-actions">
+      <button type="button" class="btn btn-primary btn-xs" id="mfb-open">查看详情 →</button>
+      <button type="button" class="btn btn-ghost btn-xs" id="mfb-close" aria-label="取消高亮">✕</button>
+    </div>
+  </div>
   <section class="list-section" id="list-section">
     <div class="list-head">
       <h2>活跃探测明细</h2>
