@@ -492,7 +492,7 @@
     .stat-chip { padding: 4px 9px; font-size: .74rem; }
     .meta-line { font-size: .73rem; gap: 6px; }
     .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; margin-bottom: 10px; }
-    .topo-stage { height: clamp(340px, 50dvh, 480px); min-height: 320px; border-radius: 14px; }
+    .topo-stage { height: clamp(460px, 64dvh, 660px); min-height: 420px; border-radius: 14px; }
     .topo-hud-top { top: 8px; left: 8px; right: 8px; justify-content: flex-end; }
     #topo-hint, .topo-legend { display: none; }
     .topo-hud-right { gap: 5px; }
@@ -507,11 +507,24 @@
       box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.72); transform: translateY(104%);
     }
     .drawer.open { transform: translateY(0); }
-    .drawer-head { padding: 14px 16px; }
-    .drawer-body { padding: 14px 16px calc(22px + env(safe-area-inset-bottom)); gap: 12px; }
-    .plot canvas { height: 168px; }
+    .drawer::before { content: ""; display: block; width: 38px; height: 4px; border-radius: 99px; background: rgba(158, 177, 199, 0.35); margin: 8px auto 0; flex: none; }
+    .drawer-head { padding: 10px 14px 12px; gap: 8px; flex: none; }
+    .drawer-head h3 { font-size: .95rem; }
+    .drawer-sub { font-size: .72rem; word-break: break-all; }
+    .drawer-body { padding: 12px 14px calc(24px + env(safe-area-inset-bottom)); gap: 12px; -webkit-overflow-scrolling: touch; }
+    .kpi-grid { gap: 8px; }
+    .kpi-box { padding: 10px 11px; }
+    .kpi-box dt { font-size: .69rem; }
+    .kpi-box dd { font-size: 1.12rem; }
+    .kpi-box small { font-size: .68rem; }
+    .node-link-row { padding: 11px 12px; gap: 8px; min-height: 54px; }
+    .chart-card { padding: 11px 12px; }
+    .plot canvas { height: 164px; }
     .ed-row { grid-template-columns: 1fr; }
-    .chart-stats { grid-template-columns: 1fr 1fr; }
+    .chart-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-size: .72rem; }
+    .probe-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .probe-tabs::-webkit-scrollbar { display: none; }
+    .probe-tabs button { flex: none; }
   }
   @media (max-height: 500px) and (orientation: landscape) {
     .topo-stage { height: 74dvh; min-height: 250px; }
@@ -535,6 +548,25 @@
   }
   .admin-modal-card input:focus { outline: none; border-color: var(--accent); }
   .admin-modal-err { min-height: 1.1em; font-size: .78rem; color: #fda4af; }
+  .mobile-focus-bar {
+    position: absolute; left: 10px; right: 10px; bottom: 52px; z-index: 8;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px 8px 12px; border-radius: 12px;
+    background: rgba(11, 19, 32, 0.94); backdrop-filter: blur(12px);
+    border: 1px solid rgba(91, 180, 248, 0.45);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .mobile-focus-bar[hidden] { display: none; }
+  .mobile-focus-info { min-width: 0; flex: 1; }
+  .mobile-focus-title { font-size: .8rem; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-focus-sub { font-size: .71rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+  .mobile-focus-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+  .node-link-row > div:first-child { min-width: 0; flex: 1; }
+  .node-link-row > div:last-child { flex: none; text-align: right; white-space: nowrap; }
+  .node-link-row .ed-item-title, .node-link-row .ed-item-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .traffic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .traffic-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .traffic-vals { display: inline-flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -598,6 +630,16 @@
       </div>
     </div>
     <div class="canvas-pop" id="canvas-pop" hidden></div>
+    <div class="mobile-focus-bar" id="mobile-focus-bar" hidden>
+      <div class="mobile-focus-info">
+        <div class="mobile-focus-title" id="mfb-title"></div>
+        <div class="mobile-focus-sub" id="mfb-sub"></div>
+      </div>
+      <div class="mobile-focus-actions">
+        <button type="button" class="btn btn-primary btn-xs" id="mfb-open">查看详情 →</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="mfb-close" aria-label="取消高亮">✕</button>
+      </div>
+    </div>
     <svg class="topo-svg" id="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="topo-legend" aria-hidden="true">
       <span><i class="legend-dash"></i>入口流量</span>
@@ -637,6 +679,7 @@
       <div class="drawer-sub" id="detail-sub"></div>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="btn btn-xs" id="detail-back-btn" hidden>← 返回节点</button>
       <button type="button" class="btn" id="detail-edit-btn" hidden>编辑</button>
       <button type="button" class="btn btn-ghost" id="detail-close" aria-label="关闭">✕</button>
     </div>
@@ -1611,7 +1654,12 @@
     return [...map.values()];
   }
 
-  function computeLayout(nodes, groupedEdges) {
+  function isVerticalMode() {
+    const sw = byId('topo-stage')?.clientWidth || window.innerWidth;
+    return sw < 680 && !canvasEditMode;
+  }
+
+  function computeLayout(nodes, groupedEdges, vertical = isVerticalMode()) {
     const inMap = new Map(nodes.map(n => [n.id, []]));
     const outMap = new Map(nodes.map(n => [n.id, []]));
     for (const g of groupedEdges) {
@@ -1641,9 +1689,27 @@
     const maxRank = Math.max(0, ...rank.values());
     const layers = Array.from({length: maxRank + 1}, () => []);
     nodes.forEach(n => layers[rank.get(n.id)].push(n));
+    const pos = new Map();
+    if (vertical) {
+      const vPadX = 28, vPadY = 44, vGapX = 24, vGapY = 112;
+      const maxCols = Math.max(1, ...layers.map(l => l.length));
+      const totalW = maxCols * NODE_W + Math.max(0, maxCols - 1) * vGapX;
+      let minX = 0, minY = 0, maxX = totalW + vPadX * 2, maxY = vPadY * 2 + (maxRank + 1) * NODE_H + maxRank * vGapY;
+      layers.forEach((tier, r) => {
+        const tierW = tier.length * NODE_W + Math.max(0, tier.length - 1) * vGapX;
+        const startX = vPadX + (totalW - tierW) / 2;
+        const y = vPadY + r * (NODE_H + vGapY);
+        tier.forEach((node, c) => {
+          const x = startX + c * (NODE_W + vGapX);
+          pos.set(node.id, {x, y, col: r, row: c});
+          minX = Math.min(minX, x - vPadX); minY = Math.min(minY, y - vPadY);
+          maxX = Math.max(maxX, x + NODE_W + vPadX); maxY = Math.max(maxY, y + NODE_H + vPadY);
+        });
+      });
+      return {pos, minX, minY, vertical: true, width: Math.max(maxX - minX, 320), height: Math.max(maxY - minY, 420)};
+    }
     const maxRows = Math.max(1, ...layers.map(l => l.length));
     const totalH = maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP;
-    const pos = new Map();
     let minX = 0, minY = 0, maxX = PAD_X * 2 + (maxRank + 1) * NODE_W + maxRank * COL_GAP, maxY = Math.max(totalH + PAD_Y * 2, 340);
     layers.forEach((col, c) => {
       const colH = col.length * NODE_H + Math.max(0, col.length - 1) * ROW_GAP;
@@ -1654,13 +1720,25 @@
         const x = hasCustom ? node.x : autoX;
         const y = hasCustom ? node.y : startY + r * (NODE_H + ROW_GAP);
         pos.set(node.id, {x, y, col: c, row: r});
-        minX = Math.min(minX, x - PAD_X);
-        minY = Math.min(minY, y - PAD_Y);
-        maxX = Math.max(maxX, x + NODE_W + PAD_X);
-        maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+        minX = Math.min(minX, x - PAD_X); minY = Math.min(minY, y - PAD_Y);
+        maxX = Math.max(maxX, x + NODE_W + PAD_X); maxY = Math.max(maxY, y + NODE_H + PAD_Y);
       });
     });
-    return {pos, minX, minY, width: Math.max(maxX - minX, 640), height: Math.max(maxY - minY, 340)};
+    return {pos, minX, minY, vertical: false, width: Math.max(maxX - minX, 640), height: Math.max(maxY - minY, 340)};
+  }
+
+  function buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style) {
+    const dy = y2 - y1;
+    if (style !== 'ortho') {
+      const c1y = y1 + Math.max(32, Math.abs(dy) * 0.45), c2y = y2 - Math.max(32, Math.abs(dy) * 0.45);
+      const d = `M ${x1} ${y1} C ${x1.toFixed(1)} ${c1y.toFixed(1)}, ${x2.toFixed(1)} ${c2y.toFixed(1)}, ${x2} ${y2}`;
+      const pointAt = t => { const u = 1 - t; return { x: u*u*u*x1 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x2, y: u*u*u*y1 + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*y2 }; };
+      return {d, pointAt};
+    }
+    const bendY = y1 + dy * laneRatio;
+    const d = `M ${x1} ${y1} V ${bendY.toFixed(1)} H ${x2} V ${y2}`;
+    const pointAt = t => { const py = y1 + dy * t; return py <= bendY - 2 ? {x:x1, y:py} : py >= bendY + 2 ? {x:x2, y:py} : {x:(x1 + x2) / 2, y:bendY}; };
+    return {d, pointAt};
   }
 
   function buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY = null) {
@@ -1782,16 +1860,19 @@
       outGroups.get(g.from).push(g);
       inGroups.get(g.to).push(g);
     });
-    const sortByOtherY = (list, key) => list.sort((a, b) => (layout.pos.get(a[key])?.y ?? 0) - (layout.pos.get(b[key])?.y ?? 0));
-    outGroups.forEach(list => sortByOtherY(list, 'to'));
-    inGroups.forEach(list => sortByOtherY(list, 'from'));
+    const sortByOther = (list, key) => list.sort((a, b) => {
+      const pa = layout.pos.get(a[key]), pb = layout.pos.get(b[key]);
+      return layout.vertical ? ((pa?.x ?? 0) - (pb?.x ?? 0)) : ((pa?.y ?? 0) - (pb?.y ?? 0));
+    });
+    outGroups.forEach(list => sortByOther(list, 'to'));
+    inGroups.forEach(list => sortByOther(list, 'from'));
 
-    const portY = (list, g, baseY) => {
+    const portOffset = (list, g, base, maxSpread) => {
       const n = list.length;
-      if (n <= 1) return baseY;
+      if (n <= 1) return base;
       const idx = list.indexOf(g);
-      const spread = Math.min(34, (n - 1) * 14);
-      return baseY - spread / 2 + (spread * idx) / (n - 1);
+      const spread = Math.min(maxSpread, (n - 1) * (layout.vertical ? 28 : 14));
+      return base - spread / 2 + (spread * idx) / (n - 1);
     };
 
     const defs = `<defs>
@@ -1822,7 +1903,7 @@
     const style = config.settings.edgeStyle || 'curve';
     const showRouteTag = Boolean(config.settings.showRouteTag);
     const structSig = [
-      style, showRouteTag, canvasEditMode, activeFilter || '',
+      style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
       nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n) && n.role !== 'user')}`).join(';'),
       groups.map(g => `${g.id}|${g.items.length}`).join(';')
     ].join('#');
@@ -1896,8 +1977,16 @@
     const edgeModels = groups.map((g, idx) => {
       const p1 = layout.pos.get(g.from), p2 = layout.pos.get(g.to);
       if (!p1 || !p2) return null;
-      const y1 = portY(outGroups.get(g.from), g, p1.y + NODE_H / 2);
-      const y2 = portY(inGroups.get(g.to), g, p2.y + NODE_H / 2);
+      const laneRatio = groups.length > 1 ? 0.28 + (0.44 * (idx % Math.min(groups.length, 5))) / Math.max(1, Math.min(groups.length, 5) - 1) : 0.5;
+      if (layout.vertical) {
+        const x1 = portOffset(outGroups.get(g.from), g, p1.x + NODE_W / 2, 110);
+        const x2 = portOffset(inGroups.get(g.to), g, p2.x + NODE_W / 2, 110);
+        const y1 = p1.y + NODE_H, y2 = p2.y - 4;
+        const geom = buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style);
+        return {g, geom, m: edgeGroupMetrics(g)};
+      }
+      const y1 = portOffset(outGroups.get(g.from), g, p1.y + NODE_H / 2, 34);
+      const y2 = portOffset(inGroups.get(g.to), g, p2.y + NODE_H / 2, 34);
       const x1 = p1.x + NODE_W, x2 = p2.x - 4;
       let bypassY = null;
       if (p2.col - p1.col > 1) {
@@ -1917,7 +2006,6 @@
           }
         }
       }
-      const laneRatio = groups.length > 1 ? 0.28 + (0.44 * (idx % Math.min(groups.length, 5))) / Math.max(1, Math.min(groups.length, 5) - 1) : 0.5;
       const geom = buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY);
       const m = edgeGroupMetrics(g);
       return {g, geom, m};
@@ -1931,8 +2019,13 @@
       const p = layout.pos.get(node.id);
       if (!p) continue;
       if (node.role === 'entry' && !entriesWithUsers.has(node.id)) {
-        const cy = p.y + NODE_H / 2;
-        entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
+        if (layout.vertical) {
+          const cx = p.x + NODE_W / 2;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 34}" r="4.5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 28} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
+        } else {
+          const cy = p.y + NODE_H / 2;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
+        }
       }
       const st = nodeAggregateState(node.id, edges);
       const dotColor = STATE_COLORS[st] || '#64748b';
@@ -2022,10 +2115,10 @@
     const stage = byId('topo-stage');
     const sw = stage.clientWidth || 900, sh = stage.clientHeight || 460;
     const {w, h, minX = 0, minY = 0} = viewState.bounds;
-    const padX = sw < 640 ? 18 : sw >= 1680 ? 64 : 40;
-    const padY = sw < 640 ? 44 : sw >= 1680 ? 72 : 56;
-    const maxScale = sw >= 2100 ? 1.72 : sw >= 1600 ? 1.48 : sw >= 1100 ? 1.26 : 1.1;
-    const minScale = sw < 640 ? 0.15 : 0.28;
+    const padX = sw < 680 ? 14 : sw >= 1680 ? 64 : 40;
+    const padY = sw < 680 ? 46 : sw >= 1680 ? 72 : 56;
+    const maxScale = sw >= 2100 ? 1.72 : sw >= 1600 ? 1.48 : sw >= 1100 ? 1.26 : 1.05;
+    const minScale = sw < 680 ? 0.22 : 0.28;
     const scale = Math.min(maxScale, Math.max(minScale, Math.min((sw - padX) / w, (sh - padY) / h)));
     viewState.scale = scale;
     viewState.x = (sw - w * scale) / 2 - minX * scale;
@@ -2185,6 +2278,7 @@
 
   function renderDetailDrawer() {
     if (!activeSelection) return;
+    const backBtn = byId('detail-back-btn'); if (backBtn) backBtn.hidden = !(activeSelection.type === 'edge' && activeSelection.backNodeId);
     const {nodes, edges} = getActiveGraph();
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const body = byId('detail-body');
@@ -2207,8 +2301,8 @@
             return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="${esc(e.probeKey || '')}">
               <div><div class="ed-item-title">${e.from === node.id ? '→' : '←'} ${peer ? flagSvgHtml(peer.flag, 15, 10) + ' ' + esc(peer.name) : '?'}</div>
               <div class="ed-item-sub">探测键: ${esc(e.probeKey || '无')} · ${esc(e.ipMask || '—')}</div></div>
-              <div style="text-align:right"><div style="font:640 .98rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${st.state}">${rtt}</div>
-              <div class="ed-item-sub">${STATE_LABELS[st.state] || '未知'}</div></div>
+              <div style="display:flex;align-items:center;gap:8px"><div><div style="font:640 .96rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${st.state}">${rtt}</div>
+              <div class="ed-item-sub">${STATE_LABELS[st.state] || '未知'}</div></div><span style="color:var(--dim);font-size:1rem">›</span></div>
             </button>`;
           }).join('') + '</div></div>';
       };
@@ -2260,7 +2354,7 @@
     body.innerHTML = `${probeTabs}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span class="badge" data-state="${st.state}"><span class="dot"></span>当前状态：${STATE_LABELS[st.state] || '未知'}</span>
-        <span class="meta-line">${st.stale ? '旧数据（等待重连）' : '实时采样 · 5 秒粒度'}</span>
+        <span class="meta-line">${st.stale ? '旧数据（等待重连）' : `实时采样 · ${latestSnapshot?.stepMs ? Math.round(latestSnapshot.stepMs / 1000) : 1} 秒粒度`}</span>
       </div>
       <dl class="kpi-grid">
         <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>近 60 秒成功建连平均</small></div>
@@ -3193,7 +3287,7 @@
   function closeCanvasPop() { byId('canvas-pop').hidden = true; }
 
   stage.addEventListener('pointerdown', ev => {
-    if (ev.target.closest('.topo-controls, .topo-hud-top, .canvas-pop')) return;
+    if (ev.target.closest('.topo-controls, .topo-hud-top, .canvas-pop, .mobile-focus-bar')) return;
     closeCanvasPop();
     if (ev.pointerType === 'touch') {
       activeTouches.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
@@ -3272,7 +3366,8 @@
       return;
     }
     const dx = ev.clientX - drag.sx, dy = ev.clientY - drag.sy;
-    if (!drag.moved && Math.hypot(dx, dy) > 4) {
+    const moveThresh = ev.pointerType === 'touch' ? 12 : 4;
+    if (!drag.moved && Math.hypot(dx, dy) > moveThresh) {
       drag.moved = true;
       if (drag.kind === 'pan') stage.classList.add('panning');
       try { stage.setPointerCapture(ev.pointerId); } catch {}
@@ -3315,10 +3410,27 @@
       return openCanvasPop(cur.nid, ev.clientX, ev.clientY);
     }
     if (cur.moved) return;
+    const isTouchTap = ev.pointerType === 'touch' || window.innerWidth <= 680;
     const edgeEl = cur.target.closest('[data-edge-id]');
-    if (edgeEl) return canvasEditMode ? openEdgePop(edgeEl.dataset.edgeId, ev.clientX, ev.clientY) : openEdgeDetail(edgeEl.dataset.edgeId);
+    if (edgeEl) {
+      if (canvasEditMode) return openEdgePop(edgeEl.dataset.edgeId, ev.clientX, ev.clientY);
+      if (isTouchTap) {
+        const key = 'e:' + edgeEl.dataset.edgeId;
+        if (mobileFocus?.key === key) { clearMobileFocus(); return openEdgeDetail(edgeEl.dataset.edgeId); }
+        return setMobileFocus(edgeEl, {type:'edge', id:edgeEl.dataset.edgeId, key});
+      }
+      return openEdgeDetail(edgeEl.dataset.edgeId);
+    }
     const nodeEl = cur.target.closest('[data-node-id]');
-    if (nodeEl) return openNodeDetail(nodeEl.dataset.nodeId);
+    if (nodeEl) {
+      if (isTouchTap) {
+        const key = 'n:' + nodeEl.dataset.nodeId;
+        if (mobileFocus?.key === key) { clearMobileFocus(); return openNodeDetail(nodeEl.dataset.nodeId); }
+        return setMobileFocus(nodeEl, {type:'node', id:nodeEl.dataset.nodeId, key});
+      }
+      return openNodeDetail(nodeEl.dataset.nodeId);
+    }
+    if (mobileFocus) clearMobileFocus();
   });
   stage.addEventListener('contextmenu', ev => {
     if (!isAdminUnlocked()) return;
@@ -3362,6 +3474,29 @@
 
   const defaultHint = '悬停节点或延迟胶囊追踪整条多跳链路 · 点击查看详情';
   let lastHoverKey = '';
+  let mobileFocus = null;
+  function clearMobileFocus() {
+    mobileFocus = null;
+    const bar = byId('mobile-focus-bar'); if (bar) bar.hidden = true;
+    setHoverFocus(null);
+  }
+  function setMobileFocus(targetEl, info) {
+    mobileFocus = info; setHoverFocus(targetEl);
+    const bar = byId('mobile-focus-bar'), tEl = byId('mfb-title'), sEl = byId('mfb-sub'), openBtn = byId('mfb-open');
+    if (!bar) return;
+    if (info.type === 'node') {
+      const node = getActiveGraph().nodes.find(n => n.id === info.id);
+      tEl.textContent = (node?.name || info.id) + ' · 相关链路已高亮';
+      sEl.textContent = (byId('topo-hint')?.textContent || '').replace(/^全链路追踪：/, '');
+      openBtn.textContent = '出入站详情 →';
+    } else {
+      tEl.textContent = targetEl.dataset.route || info.id;
+      sEl.textContent = (byId('topo-hint')?.textContent || '').replace(/^当前路线：/, '');
+      openBtn.textContent = '延迟走势 →';
+    }
+    bar.hidden = false;
+  }
+
   function setHoverFocus(target) {
     const svg = byId('topo-svg');
     const edgeEl = target?.closest?.('[data-edge-id]');
@@ -3540,7 +3675,13 @@
   };
 
   stage.addEventListener('pointerover', ev => { if (!drag?.moved && !canvasEditMode) setHoverFocus(ev.target); });
-  stage.addEventListener('pointerleave', () => setHoverFocus(null));
+  stage.addEventListener('pointerleave', () => { if (!mobileFocus) setHoverFocus(null); });
+  byId('mfb-close').onclick = clearMobileFocus;
+  byId('mfb-open').onclick = () => {
+    const cur = mobileFocus; clearMobileFocus();
+    if (!cur) return;
+    if (cur.type === 'node') openNodeDetail(cur.id); else openEdgeDetail(cur.id);
+  };
 
   function syncHudToggles() {
     const isCurve = (config.settings.edgeStyle || 'curve') !== 'ortho';
@@ -3573,6 +3714,7 @@
   syncAdminUi();
   byId('editor-close').onclick = closeDrawers;
   byId('detail-close').onclick = closeDrawers;
+  byId('detail-back-btn').onclick = () => { const bid = activeSelection?.backNodeId; if (bid) openNodeDetail(bid); };
   byId('backdrop').onclick = closeDrawers;
   byId('detail-edit-btn').onclick = () => {
     if (!activeSelection) return;
@@ -3588,7 +3730,7 @@
   };
   byId('detail-body').addEventListener('click', ev => {
     const jump = ev.target.closest('[data-jump-edge]');
-    if (jump) return openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey);
+    if (jump) { const prevNode = activeSelection?.type === 'node' ? activeSelection.id : null; openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey); if (prevNode && activeSelection) { activeSelection.backNodeId = prevNode; const b = byId('detail-back-btn'); if (b) b.hidden = false; } return; }
     const tTab = ev.target.closest('[data-select-traffic]');
     if (tTab && activeSelection) {
       activeSelection.trafficKey = tTab.dataset.selectTraffic;
@@ -3642,10 +3784,13 @@
     else if (!liveRequest && !standalone && !demoMode) void update();
   });
   if (typeof ResizeObserver === 'function') {
+    let lastVert = isVerticalMode();
     new ResizeObserver(() => {
+      const curVert = isVerticalMode();
+      if (curVert !== lastVert) { lastVert = curVert; viewState.fitted = false; renderTopology(); }
+      else fitView();
       if (activeSelection?.type === 'edge') drawDetailChart();
       if (activeSelection && byId('traffic-canvas')) drawTrafficChart();
-      fitView();
     }).observe(stage);
   }
   noticeEl.addEventListener('click', ev => {
