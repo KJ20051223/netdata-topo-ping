@@ -467,6 +467,24 @@
     .ed-row, .chart-stats { grid-template-columns: 1fr 1fr; }
     .drawer { width: 100vw; }
   }
+  .admin-modal {
+    position: fixed; inset: 0; z-index: 70; display: grid; place-items: center;
+    padding: 16px; background: rgba(3, 6, 12, 0.68); backdrop-filter: blur(6px);
+  }
+  .admin-modal[hidden] { display: none; }
+  .admin-modal-card {
+    width: min(100%, 380px); padding: 18px 20px; border-radius: 14px;
+    background: #0f1826; border: 1px solid var(--line-strong);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); display: flex; flex-direction: column; gap: 12px;
+  }
+  .admin-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .admin-modal-head h3 { margin: 0; font-size: .98rem; font-weight: 650; }
+  .admin-modal-card input {
+    width: 100%; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line);
+    background: #09101b; color: var(--fg); font-size: .88rem;
+  }
+  .admin-modal-card input:focus { outline: none; border-color: var(--accent); }
+  .admin-modal-err { min-height: 1.1em; font-size: .78rem; color: #fda4af; }
 </style>
 </head>
 <body>
@@ -492,10 +510,12 @@
         <button type="button" data-range="60" aria-pressed="false">1 小时</button>
         <button type="button" data-range="360" aria-pressed="false">6 小时</button>
       </div>
-      <button type="button" class="btn" id="toggle-drag-edit" aria-pressed="false">画布拖拽编辑</button>
-      <button type="button" class="btn btn-primary" id="open-editor">探针与配置</button>
+      <button type="button" class="btn btn-primary" id="btn-quick-add-ping" hidden>+ 新增用户 Ping</button>
+      <button type="button" class="btn" id="toggle-drag-edit" aria-pressed="false" hidden>画布拖拽编辑</button>
+      <button type="button" class="btn" id="open-editor" hidden>探针与配置</button>
       <button type="button" class="btn" id="refresh" disabled><span id="refresh-label">刷新</span></button>
       <button type="button" class="btn" id="share" disabled>导出快照</button>
+      <button type="button" class="btn btn-ghost" id="btn-admin-auth" title="管理员登录以解锁编辑功能">🔒 管理员</button>
     </div>
   </div>
 </header>
@@ -567,7 +587,7 @@
       <div class="drawer-sub" id="detail-sub"></div>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
-      <button type="button" class="btn" id="detail-edit-btn">编辑</button>
+      <button type="button" class="btn" id="detail-edit-btn" hidden>编辑</button>
       <button type="button" class="btn btn-ghost" id="detail-close" aria-label="关闭">✕</button>
     </div>
   </header>
@@ -592,6 +612,21 @@
     <div id="editor-content"></div>
   </div>
 </aside>
+<div class="admin-modal" id="admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title" hidden>
+  <form class="admin-modal-card" id="admin-auth-form">
+    <div class="admin-modal-head">
+      <h3 id="admin-modal-title">🔒 管理员权限验证</h3>
+      <button type="button" class="btn btn-xs btn-ghost" id="admin-modal-close" aria-label="关闭">✕</button>
+    </div>
+    <div style="font-size:.8rem;color:var(--muted);line-height:1.5">请输入服务端管理口令（Admin Token）以解锁画布拖拽编辑、新增用户 Ping 与拓扑配置功能。关闭标签页后自动锁定。</div>
+    <input type="password" id="admin-token-input" name="token" value="" autocomplete="off" spellcheck="false" required placeholder="输入管理口令 (Admin Token)">
+    <div class="admin-modal-err" id="admin-modal-err"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button type="button" class="btn btn-ghost" id="admin-modal-cancel">取消</button>
+      <button type="submit" class="btn btn-primary" id="admin-modal-submit">验证并解锁</button>
+    </div>
+  </form>
+</div>
 <script>
 (() => {
   'use strict';
@@ -790,17 +825,84 @@
   const missingStreak = new Map();
   let discoveredHostMap = new Map();
   const serverMeta = {agents: [], probes: new Map()};
+  let lastMetaFetch = 0, metaInFlight = false;
+  let adminUnlocked = standalone, pendingAdminAction = null;
+  const isAdminUnlocked = () => Boolean(adminUnlocked || standalone);
 
+  function syncAdminUi() {
+    const unlocked = isAdminUnlocked();
+    for (const id of ['btn-quick-add-ping', 'toggle-drag-edit', 'open-editor', 'detail-edit-btn']) {
+      const el = byId(id); if (el) el.hidden = !unlocked;
+    }
+    const authBtn = byId('btn-admin-auth');
+    if (authBtn) {
+      authBtn.hidden = standalone;
+      authBtn.textContent = unlocked ? '🔓 退出管理' : '🔒 管理员';
+      authBtn.title = unlocked ? '点击退出管理员模式并恢复只读视图' : '管理员登录以解锁编辑功能';
+    }
+    if (!unlocked && canvasEditMode) setCanvasEditMode(false);
+  }
+  function closeAdminAuthModal() {
+    const m = byId('admin-modal'); if (m) m.hidden = true;
+    const inp = byId('admin-token-input'); if (inp) inp.value = '';
+    const err = byId('admin-modal-err'); if (err) err.textContent = '';
+    pendingAdminAction = null;
+  }
+  function openAdminAuthModal(onSuccess = null) {
+    if (isAdminUnlocked()) { if (typeof onSuccess === 'function') onSuccess(); return; }
+    pendingAdminAction = typeof onSuccess === 'function' ? onSuccess : null;
+    const m = byId('admin-modal'), inp = byId('admin-token-input'), err = byId('admin-modal-err');
+    if (!m) return;
+    if (err) err.textContent = ''; if (inp) inp.value = '';
+    m.hidden = false; setTimeout(() => inp?.focus(), 30);
+  }
+  function logoutAdmin() {
+    adminUnlocked = false; probeMgr.token = ''; probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
+    if (canvasEditMode) setCanvasEditMode(false);
+    closeDrawers(); syncAdminUi();
+  }
+  async function verifyAdminToken(tokenInput, silent = false) {
+    const tok = String(tokenInput || '').trim();
+    if (!tok) return false;
+    const errEl = byId('admin-modal-err'), subBtn = byId('admin-modal-submit');
+    if (!silent) { if (errEl) errEl.textContent = ''; if (subBtn) { subBtn.disabled = true; subBtn.textContent = '验证中…'; } }
+    try {
+      const res = await fetch('/api/probes', {headers:{'Authorization':'Bearer ' + tok}, cache:'no-store'});
+      if (res.status === 429) { if (!silent && errEl) errEl.textContent = '尝试过于频繁，请 1 分钟后再试。'; return false; }
+      if (res.status === 401 || res.status === 403) {
+        if (silent) { try { sessionStorage.removeItem(TOKEN_KEY); } catch {} probeMgr.token = ''; }
+        else if (errEl) errEl.textContent = '管理口令无效，请重新输入。';
+        return false;
+      }
+      if (!res.ok) { if (!silent && errEl) errEl.textContent = `服务端鉴权接口不可用 (HTTP ${res.status})。`; return false; }
+      const data = await res.json();
+      adminUnlocked = true; probeMgr.token = tok; probeMgr.status = 'ready';
+      probeMgr.agents = Array.isArray(data.agents) ? data.agents : [];
+      probeMgr.probes = Array.isArray(data.probes) ? data.probes : [];
+      probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
+      try { sessionStorage.setItem(TOKEN_KEY, tok); } catch {}
+      const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi();
+      if (typeof act === 'function') act();
+      return true;
+    } catch {
+      if (!silent && errEl) errEl.textContent = '无法连接服务端验证接口，请稍后重试。';
+      return false;
+    } finally { if (!silent && subBtn) { subBtn.disabled = false; subBtn.textContent = '验证并解锁'; } }
+  }
   async function fetchServerMeta() {
-    if (standalone || demoMode) return;
+    if (standalone || demoMode || metaInFlight) return;
+    metaInFlight = true;
     try {
       const res = await fetch('/api/probes/meta', {cache:'no-store'});
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json(); lastMetaFetch = Date.now();
+      const prevSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
       if (Array.isArray(data.agents)) serverMeta.agents = data.agents;
       serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
-      if (discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(); }
-    } catch {}
+      const nextSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
+      if (nextSig !== prevSig || discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(nextSig !== prevSig); }
+    } catch {} finally { metaInFlight = false; }
   }
 
   function inferEntryFromHost(hostTag) {
@@ -820,12 +922,13 @@
     }
     let changed = false;
     const toRemove = new Set();
+    const defaultKeys = new Set(DEFAULT_CONFIG.edges.map(e => e.probeKey).filter(Boolean));
     for (const e of config.edges) {
-      if (!e.probeKey) continue;
+      if (!e.probeKey || defaultKeys.has(e.probeKey) || serverMeta.probes.has(e.probeKey)) continue;
       if (liveKeys.has(e.probeKey)) { missingStreak.delete(e.probeKey); continue; }
       const n = (missingStreak.get(e.probeKey) || 0) + 1;
       missingStreak.set(e.probeKey, n);
-      if (n >= 2) toRemove.add(e.probeKey);
+      if (n >= 30) toRemove.add(e.probeKey);
     }
     if (!toRemove.size) return false;
     const touched = new Set();
@@ -851,7 +954,25 @@
     const pruned = pruneMissingConfig(discoveredKeys);
     autoNodes = [];
     autoEdges = [];
-    if (!config.settings.autoDiscover || !discoveredKeys.size) return pruned;
+    let healed = false;
+    for (const e of config.edges) {
+      if (!e.probeKey) continue;
+      const sm = serverMeta.probes.get(e.probeKey);
+      if (!sm || !sm.agent) continue;
+      const isUser = (sm.role || 'user') === 'user';
+      if ((isUser ? e.to : e.from) !== sm.agent) {
+        if (!config.nodes.some(n => n.id === sm.agent)) {
+          const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === sm.agent);
+          const agMeta = serverMeta.agents.find(a => a.id === sm.agent);
+          config.nodes.push(defAg ? {...defAg} : {id:sm.agent, name:agMeta?.name || sm.agent, flag:'CN', role:'entry', subtitle:'入口'});
+        }
+        if (isUser) e.to = sm.agent; else e.from = sm.agent;
+        healed = true;
+      }
+    }
+    if (healed) saveConfig();
+    const allCandidateKeys = new Set([...discoveredKeys, ...serverMeta.probes.keys()]);
+    if (!config.settings.autoDiscover || !allCandidateKeys.size) return pruned;
     const bound = new Set(config.edges.map(e => e.probeKey).filter(Boolean));
     const allNodes = () => [...config.nodes, ...autoNodes];
     const findNode = pred => allNodes().find(pred);
@@ -864,12 +985,13 @@
       return node.id;
     };
     const hiddenSet = new Set(config.hiddenProbes || []);
-    for (const key of discoveredKeys) {
+    for (const key of allCandidateKeys) {
       if (bound.has(key) || hiddenSet.has(key)) continue;
       const sm = serverMeta.probes.get(key);
       if (sm) {
-        const ag = serverMeta.agents.find(a => a.id === sm.agent) || inferEntryFromHost(sm.agent) || {id:sm.agent, name:sm.agent};
-        const agentId = ensureAutoNode(ag.id, ag.name, 'CN', 'entry', '入口');
+        const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === sm.agent);
+        const ag = serverMeta.agents.find(a => a.id === sm.agent) || defAg || inferEntryFromHost(sm.agent) || {id:sm.agent, name:sm.agent};
+        const agentId = ensureAutoNode(sm.agent, ag.name || sm.agent, defAg?.flag || 'CN', 'entry', defAg?.subtitle || '入口');
         const peerId = ensureAutoNode('auto-meta-' + key, sm.name, sm.flag || 'CN', sm.role || 'user', `${ROLE_LABELS[sm.role] || '用户'} · ${sm.ipMask || ''}`);
         const isUser = (sm.role || 'user') === 'user';
         autoEdges.push({id:'auto-edge-' + key, from:isUser ? peerId : agentId, to:isUser ? agentId : peerId, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
@@ -2304,7 +2426,10 @@
     renderEditor();
   }
 
+  let creatingProbe = false;
   async function createBackendProbe(payload, uiMeta) {
+    if (creatingProbe) return;
+    creatingProbe = true;
     probeMgr.msg = '正在下发探测配置并重载 Netdata…'; renderEditor();
     try {
       const res = await fetch('/api/probes', {
@@ -2315,33 +2440,42 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
       const p = data.probe || payload;
-      const entryNode = config.nodes.find(n => n.id === p.agent) || config.nodes.find(n => n.role === 'entry');
-      const agentId = entryNode ? entryNode.id : ('ag-' + p.agent);
+      const agentId = p.agent;
       if (!config.nodes.some(n => n.id === agentId)) {
-        const ag = probeMgr.agents.find(a => a.id === p.agent);
-        config.nodes.push({id:agentId, name:ag?.name || p.agent, flag:'CN', role:'entry', subtitle:'入口'});
+        const autoAg = autoNodes.find(n => n.id === agentId);
+        const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === agentId);
+        const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
+        const base = autoAg ? {...autoAg} : defAg ? {...defAg} : {id:agentId, name:agMeta?.name || agentId, flag:'CN', role:'entry', subtitle:'入口'};
+        delete base.auto;
+        config.nodes.push(base);
       }
       let peerNode = config.nodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
       if (!peerNode) {
-        peerNode = {id:'n-' + Date.now().toString(36), name:uiMeta.name, flag:uiMeta.flag, role:uiMeta.role, subtitle:`${ROLE_LABELS[uiMeta.role]} · ${maskHost(p.host)}`};
+        const autoPeer = autoNodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
+        peerNode = autoPeer ? {...autoPeer} : {id:'n-' + Date.now().toString(36), name:uiMeta.name, flag:uiMeta.flag, role:uiMeta.role, subtitle:`${ROLE_LABELS[uiMeta.role]} · ${maskHost(p.host)}`};
+        delete peerNode.auto;
         if (uiMeta.role === 'user') config.nodes.unshift(peerNode);
         else config.nodes.push(peerNode);
       }
       const isUser = uiMeta.role === 'user';
-      config.edges.push({
-        id:'e-' + Date.now().toString(36),
-        from: isUser ? peerNode.id : agentId,
-        to: isUser ? agentId : peerNode.id,
-        probeKey:p.key, ipMask:maskHost(p.host)
-      });
+      if (!config.edges.some(e => e.probeKey === p.key)) {
+        config.edges.push({
+          id:'e-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+          from: isUser ? peerNode.id : agentId,
+          to: isUser ? agentId : peerNode.id,
+          probeKey:p.key, ipMask:maskHost(p.host)
+        });
+      }
+      serverMeta.probes.set(p.key, {key:p.key, agent:agentId, mode:p.mode || payload.mode, name:uiMeta.name, role:uiMeta.role, flag:uiMeta.flag, ipMask:maskHost(p.host)});
       discoveredKeys.add(p.key);
       saveConfig();
+      syncDiscoveredProbes(discoveredKeys, discoveredHostMap);
       probeMgr.probes = [...probeMgr.probes.filter(x => x.key !== p.key), p];
-      probeMgr.msg = `已添加探测 ${p.key}，约 5~10 秒后自动出现实时延迟。`;
-      nextHistory = 0; renderAll(true); renderEditor(); void update();
+      probeMgr.msg = `已添加探测 ${p.key}（绑定至 ${agentId}），已即时显示在画布上。`;
+      nextHistory = 0; renderAll(true); renderEditor(); void fetchServerMeta(); void update();
     } catch (err) {
       probeMgr.msg = '添加失败：' + err.message; renderEditor();
-    }
+    } finally { creatingProbe = false; }
   }
 
   async function deleteBackendProbe(key) {
@@ -2361,8 +2495,8 @@
           config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
         }
       }
-      discoveredKeys.delete(key);
-      saveConfig(); syncDiscoveredProbes(discoveredKeys);
+      discoveredKeys.delete(key); serverMeta.probes.delete(key);
+      saveConfig(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); void fetchServerMeta();
       probeMgr.msg = `已从后端移除探测 ${key}。`;
       renderAll(true); renderEditor();
     } catch (err) {
@@ -2371,6 +2505,7 @@
   }
 
   function openEditor(tab = 'nodes', item = null) {
+    if (!isAdminUnlocked()) return openAdminAuthModal(() => openEditor(tab, item));
     byId('detail-drawer').classList.remove('open');
     activeSelection = null;
     editorTab = tab;
@@ -2584,11 +2719,7 @@
       connectProbeMgr(new FormData(mgrConn).get('token'));
     };
     const mgrDisc = byId('mgr-disconnect');
-    if (mgrDisc) mgrDisc.onclick = () => {
-      probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
-      sessionStorage.removeItem(TOKEN_KEY);
-      renderEditor();
-    };
+    if (mgrDisc) mgrDisc.onclick = () => logoutAdmin();
     const bpMode = byId('bp-mode'), bpPort = byId('bp-port'), bpHost = byId('bp-host');
     if (bpMode && bpPort) bpMode.onchange = () => { bpPort.disabled = bpMode.value === 'icmp'; };
     if (bpHost && bpPort) bpHost.onblur = () => {
@@ -2837,7 +2968,14 @@
       if (ctrl.signal.aborted) return;
       const prevSig = [...discoveredKeys].sort().join(',');
       let pruned = false;
-      if (result.discovered.size) pruned = syncDiscoveredProbes(result.discovered, result.hostMap);
+      if (result.discovered.size) {
+        const defKeys = new Set(DEFAULT_CONFIG.edges.map(e => e.probeKey).filter(Boolean));
+        const hasUnknownMeta = [...result.discovered].some(k => !defKeys.has(k) && !serverMeta.probes.has(k));
+        if (hasUnknownMeta || Date.now() - lastMetaFetch >= 30000) void fetchServerMeta();
+        pruned = syncDiscoveredProbes(result.discovered, result.hostMap);
+      } else if (Date.now() - lastMetaFetch >= 30000) {
+        void fetchServerMeta();
+      }
       const changed = pruned || [...discoveredKeys].sort().join(',') !== prevSig;
       latestSnapshot = result; attempted = true;
       let fresh = 0;
@@ -3026,6 +3164,7 @@
     if (nodeEl) return openNodeDetail(nodeEl.dataset.nodeId);
   });
   stage.addEventListener('contextmenu', ev => {
+    if (!isAdminUnlocked()) return;
     const nodeEl = ev.target.closest('[data-node-id]');
     if (nodeEl) { ev.preventDefault(); closeDrawers(); openCanvasPop(nodeEl.dataset.nodeId, ev.clientX, ev.clientY); }
   });
@@ -3221,6 +3360,7 @@
   }
 
   function setCanvasEditMode(on) {
+    if (on && !isAdminUnlocked()) return openAdminAuthModal(() => setCanvasEditMode(true));
     canvasEditMode = Boolean(on);
     closeCanvasPop();
     stage.classList.toggle('edit-mode', canvasEditMode);
@@ -3267,6 +3407,13 @@
   byId('zoom-out').onclick = () => zoomBy(0.84);
   byId('zoom-fit').onclick = fitView;
   byId('open-editor').onclick = () => openEditor('nodes');
+  byId('btn-quick-add-ping').onclick = () => { openEditor('edges'); setTimeout(() => byId('bp-host')?.focus(), 60); };
+  byId('btn-admin-auth').onclick = () => { if (isAdminUnlocked()) logoutAdmin(); else openAdminAuthModal(); };
+  byId('admin-modal-close').onclick = closeAdminAuthModal;
+  byId('admin-modal-cancel').onclick = closeAdminAuthModal;
+  byId('admin-modal').onclick = ev => { if (ev.target.id === 'admin-modal') closeAdminAuthModal(); };
+  byId('admin-auth-form').onsubmit = ev => { ev.preventDefault(); void verifyAdminToken(byId('admin-token-input')?.value || '', false); };
+  syncAdminUi();
   byId('editor-close').onclick = closeDrawers;
   byId('detail-close').onclick = closeDrawers;
   byId('backdrop').onclick = closeDrawers;
@@ -3353,7 +3500,7 @@
     setConnection('offline', '本地预览', '页面以本地文件打开，实时数据需从部署站点读取。', '<button type="button" class="btn btn-primary" id="load-demo-btn">加载演示数据预览</button>');
     renderAll(true); updateButtons();
   } else if (!navigator.onLine) offline();
-  else { renderAll(true); void fetchServerMeta(); void update(); }
+  else { syncAdminUi(); if (probeMgr.token) void verifyAdminToken(probeMgr.token, true); renderAll(true); void fetchServerMeta(); void update(); }
 })();
 </script>
 </body>
