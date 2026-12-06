@@ -2987,7 +2987,7 @@
       if (result.discovered.size) {
         const defKeys = new Set(DEFAULT_CONFIG.edges.map(e => e.probeKey).filter(Boolean));
         const hasUnknownMeta = [...result.discovered].some(k => !defKeys.has(k) && !serverMeta.probes.has(k));
-        if (hasUnknownMeta || Date.now() - lastMetaFetch >= 30000) void fetchServerMeta();
+        if ((hasUnknownMeta && Date.now() - lastMetaFetch >= 15000) || Date.now() - lastMetaFetch >= 30000) void fetchServerMeta();
         pruned = syncDiscoveredProbes(result.discovered, result.hostMap);
       } else if (Date.now() - lastMetaFetch >= 30000) {
         void fetchServerMeta();
