@@ -1,0 +1,15 @@
+# Secrets & runtime data
+env
+.env
+*.env
+data/
+agents.json
+probes.json
+
+# Backups & OS/editor artifacts
+*.bak*
+*.tmp
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

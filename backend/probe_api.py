@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Netdata Topo Ping - Lightweight Probe Manager API (/api/probes).
+
+Zero third-party dependencies (Python 3 stdlib only).
+Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
+"""
+import ipaddress, json, os, re, socket, subprocess, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+DATA_DIR = Path(os.environ.get("TOPO_DATA_DIR", "/opt/netdata-topo-api/data"))
+AGENTS_FILE = DATA_DIR / "agents.json"
+PROBES_FILE = DATA_DIR / "probes.json"
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
+SSH_TIMEOUT = int(os.environ.get("SSH_TIMEOUT", "60"))
+
+KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
+HOST_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
+START_MARK = "# --- NETDATA-TOPO-MANAGED-START ---"
+END_MARK = "# --- NETDATA-TOPO-MANAGED-END ---"
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+LOCK = threading.Lock()
+
+
+def load_json(path: Path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def save_json(path: Path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def is_forbidden_ip(ip) -> bool:
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        return True
+    if ip.version == 4 and ip in CGNAT_NET:
+        return True
+    return False
+
+
+def validate_host(host: str) -> str:
+    h = (host or "").strip()
+    if not h or len(h) > 253 or any(c.isspace() for c in h):
+        raise ValueError("Invalid target host")
+    try:
+        ip = ipaddress.ip_address(h)
+        if is_forbidden_ip(ip):
+            raise ValueError("Private, loopback, or reserved IP addresses are not allowed")
+        return str(ip)
+    except ValueError as err:
+        if "not allowed" in str(err):
+            raise
+    if not HOST_RE.match(h) or h.lower() in ("localhost", "localhost.localdomain"):
+        raise ValueError("Invalid domain or IP format")
+    try:
+        infos = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("Domain could not be resolved")
+    for info in infos:
+        resolved = ipaddress.ip_address(info[4][0])
+        if is_forbidden_ip(resolved):
+            raise ValueError("Domain resolves to a private or reserved IP")
+    return h
+def validate_probe(body: dict, agents: list) -> dict:
+    key = str(body.get("key", "")).strip()
+    if not KEY_RE.match(key):
+        raise ValueError("key must be 2-40 chars [a-zA-Z0-9_-]")
+    agent = str(body.get("agent", "")).strip()
+    if agent not in {a["id"] for a in agents}:
+        raise ValueError(f"Unknown agent: {agent}")
+    mode = str(body.get("mode", "tcp_only")).strip().lower()
+    if mode not in ("tcp", "tcp_only", "icmp"):
+        raise ValueError("mode must be tcp, tcp_only, or icmp")
+    host = validate_host(body.get("host", ""))
+    port = None
+    if mode in ("tcp", "tcp_only"):
+        try:
+            port = int(body.get("port", 443))
+        except Exception:
+            raise ValueError("Invalid TCP port")
+        if not (1 <= port <= 65535):
+            raise ValueError("TCP port must be between 1 and 65535")
+    name = str(body.get("name", host)).strip()[:40] or host
+    role = str(body.get("role", "user")).strip().lower()
+    if role not in ("user", "relay", "exit"):
+        role = "user"
+    flag = str(body.get("flag", "CN")).strip().upper()[:8] or "CN"
+    return {"key": key, "agent": agent, "mode": mode, "host": host, "port": port, "name": name, "role": role, "flag": flag}
+
+
+def render_portcheck_block(probes: list) -> str:
+    lines = [START_MARK]
+    for p in probes:
+        if p["mode"] not in ("tcp", "tcp_only"):
+            continue
+        lines += [
+            f"  - name: {p['key']}",
+            f"    host: {p['host']}",
+            f"    ports: [{p['port']}]",
+            "    timeout: 2",
+            "    update_every: 5",
+        ]
+    lines.append(END_MARK)
+    return "\n".join(lines)
+
+
+def render_ping_block(probes: list) -> str:
+    lines = [START_MARK]
+    for p in probes:
+        if p["mode"] == "tcp_only":
+            continue
+        lines += [
+            f"  - name: {p['key']}",
+            f"    hosts:",
+            f"      - {p['host']}",
+            "    packets: 5",
+            "    interval: 200ms",
+            "    update_every: 5",
+        ]
+    lines.append(END_MARK)
+    return "\n".join(lines)
+
+
+def unmanaged_job_names(text: str) -> set:
+    pat = re.compile(re.escape(START_MARK) + r"[\s\S]*?" + re.escape(END_MARK))
+    stripped = pat.sub("", text or "")
+    return set(re.findall(r"(?m)^\s*-\s*name\s*:\s*['\"]?([a-zA-Z0-9_.-]+)['\"]?", stripped))
+
+
+def merge_yaml(existing: str, block: str) -> str:
+    pat = re.compile(re.escape(START_MARK) + r"[\s\S]*?" + re.escape(END_MARK))
+    if pat.search(existing):
+        return pat.sub(lambda _: block, existing).rstrip() + "\n"
+    base = existing.rstrip()
+    if not base:
+        return "jobs:\n" + block + "\n"
+    if not re.search(r"(?m)^jobs\s*:", base):
+        return base + "\n\njobs:\n" + block + "\n"
+    return base + "\n" + block + "\n"
+
+
+def ssh_cmd(agent: dict) -> list:
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
+    if agent.get("ssh_port"):
+        cmd += ["-p", str(agent["ssh_port"])]
+    if agent.get("ssh_key"):
+        cmd += ["-i", str(agent["ssh_key"])]
+    cmd.append(agent["ssh"])
+    return cmd
+
+
+def sync_agent(agent: dict, all_probes: list, check_key: str = None):
+    mine = [p for p in all_probes if p["agent"] == agent["id"]]
+    cfg_dir = agent.get("netdata_dir", "/etc/netdata/go.d").rstrip("/")
+    files = {
+        f"{cfg_dir}/portcheck.conf": render_portcheck_block(mine),
+        f"{cfg_dir}/ping.conf": render_ping_block(mine),
+    }
+    is_local = agent.get("type", "local") == "local" or not agent.get("ssh")
+    base = [] if is_local else ssh_cmd(agent)
+    existing_map = {}
+    for path_str in files:
+        if is_local:
+            fp = Path(path_str)
+            existing_map[path_str] = fp.read_text(encoding="utf-8") if fp.exists() else ""
+        else:
+            r = subprocess.run(base + ["cat", path_str], capture_output=True, text=True, timeout=SSH_TIMEOUT)
+            existing_map[path_str] = r.stdout if r.returncode == 0 else ""
+        if check_key and check_key in unmanaged_job_names(existing_map[path_str]):
+            raise ValueError(f"Key '{check_key}' conflicts with an existing manual Netdata job")
+    if is_local:
+        Path(cfg_dir).mkdir(parents=True, exist_ok=True)
+        for path_str, block in files.items():
+            Path(path_str).write_text(merge_yaml(existing_map[path_str], block), encoding="utf-8")
+        subprocess.run(["sh", "-c", "pkill -x go.d.plugin || systemctl reload-or-restart netdata"], check=False, timeout=30)
+        return
+    for path_str, block in files.items():
+        merged = merge_yaml(existing_map[path_str], block)
+        w = subprocess.run(base + [f"mkdir -p {cfg_dir} && cat > {path_str}"], input=merged, text=True, capture_output=True, timeout=SSH_TIMEOUT)
+        if w.returncode != 0:
+            raise RuntimeError(f"SSH write failed ({agent['id']}:{path_str}): {w.stderr.strip()}")
+    subprocess.run(base + ["pkill -x go.d.plugin || systemctl reload-or-restart netdata"], check=False, timeout=SSH_TIMEOUT)
+def mask_host(h: str) -> str:
+    m = re.match(r"^(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}$", str(h or ""))
+    return f"{m.group(1)}.*.*.*" if m else str(h or "")[:24]
+
+
+def public_agents(agents: list) -> list:
+    return [{"id": a["id"], "name": a.get("name", a["id"])} for a in agents]
+
+
+def public_meta_probes(probes: list) -> list:
+    return [{
+        "key": p["key"], "agent": p["agent"], "mode": p.get("mode", "tcp"),
+        "name": p.get("name", p["key"]), "role": p.get("role", "user"),
+        "flag": p.get("flag", "CN"), "ipMask": mask_host(p.get("host", ""))
+    } for p in probes]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        sys.stderr.write(f"[netdata-topo-api] {self.address_string()} {fmt % args}\n")
+
+    def send_json(self, code: int, obj: dict):
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def check_auth(self) -> bool:
+        if not ADMIN_TOKEN:
+            self.send_json(500, {"ok": False, "error": "ADMIN_TOKEN not configured"})
+            return False
+        if self.headers.get("Authorization", "") != f"Bearer {ADMIN_TOKEN}":
+            self.send_json(401, {"ok": False, "error": "Unauthorized"})
+            return False
+        return True
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/api/probes/meta":
+            with LOCK:
+                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+            return self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes)})
+        if path != "/api/probes":
+            return self.send_json(404, {"ok": False, "error": "Not found"})
+        if not self.check_auth():
+            return
+        with LOCK:
+            agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+        self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": probes})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if not self.check_auth():
+            return
+        length = min(65536, int(self.headers.get("Content-Length", "0") or "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+        if path == "/api/probes/sync":
+            target = body.get("agent")
+            try:
+                with LOCK:
+                    agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                    chosen = [a for a in agents if not target or a["id"] == target]
+                    for a in chosen:
+                        sync_agent(a, probes)
+                return self.send_json(200, {"ok": True, "synced": [a["id"] for a in chosen]})
+            except Exception as err:
+                return self.send_json(500, {"ok": False, "error": str(err)})
+        if path != "/api/probes":
+            return self.send_json(404, {"ok": False, "error": "Not found"})
+        try:
+            with LOCK:
+                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                probe = validate_probe(body, agents)
+                probes = [p for p in probes if p["key"] != probe["key"]] + [probe]
+                agent = next(a for a in agents if a["id"] == probe["agent"])
+                sync_agent(agent, probes, check_key=probe["key"])
+                save_json(PROBES_FILE, probes)
+            self.send_json(200, {"ok": True, "probe": probe})
+        except ValueError as err:
+            self.send_json(400, {"ok": False, "error": str(err)})
+        except Exception as err:
+            self.send_json(500, {"ok": False, "error": str(err)})
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if not path.startswith("/api/probes/"):
+            return self.send_json(404, {"ok": False, "error": "Not found"})
+        if not self.check_auth():
+            return
+        key = unquote(path[len("/api/probes/"):]).strip()
+        if not KEY_RE.match(key):
+            return self.send_json(400, {"ok": False, "error": "Invalid key"})
+        try:
+            with LOCK:
+                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                old = next((p for p in probes if p["key"] == key), None)
+                if not old:
+                    return self.send_json(404, {"ok": False, "error": "Probe not found"})
+                probes = [p for p in probes if p["key"] != key]
+                agent = next((a for a in agents if a["id"] == old["agent"]), None)
+                if agent:
+                    sync_agent(agent, probes)
+                save_json(PROBES_FILE, probes)
+            self.send_json(200, {"ok": True, "deleted": key})
+        except Exception as err:
+            self.send_json(500, {"ok": False, "error": str(err)})
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--sync":
+        target = sys.argv[2] if len(sys.argv) >= 3 else None
+        agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+        for a in agents:
+            if not target or a["id"] == target:
+                print(f"Syncing {a['id']} ({a.get('name', a['id'])})...")
+                sync_agent(a, probes)
+        print("Sync done.")
+        sys.exit(0)
+    print(f"netdata-topo-api listening on http://{LISTEN_HOST}:{LISTEN_PORT}")
+    ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()

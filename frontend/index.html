@@ -1,0 +1,3019 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#080d14">
+<title>Netdata 链路拓扑监控</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #080d14;
+    --bg-elev: #0d1420;
+    --panel: rgba(13, 21, 34, 0.92);
+    --panel-solid: #0f1826;
+    --control: #152235;
+    --line: rgba(100, 130, 168, 0.24);
+    --line-strong: rgba(114, 168, 224, 0.42);
+    --fg: #eef4fb;
+    --muted: #9eb1c7;
+    --dim: #6f849e;
+    --good: #4ade9f;
+    --good-soft: #6ee7b7;
+    --warn: #fbbf24;
+    --bad: #fb7185;
+    --entry: #e85d9e;
+    --accent: #5bb4f8;
+    --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    font-family: var(--sans);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 50% 0%, #101b2d 0%, var(--bg) 62%);
+    color: var(--fg);
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+  ::selection { background: var(--accent); color: #050911; }
+  h1, h2, h3, h4, p, dl, dd, figure { margin: 0; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .app { min-height: 100dvh; display: flex; flex-direction: column; }
+  .wrap { width: min(100% - 48px, 1380px); margin-inline: auto; }
+  .top {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(8, 13, 20, 0.84);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .top-inner {
+    min-height: 60px; display: flex; align-items: center;
+    justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-block: 8px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+    background: rgba(30, 58, 95, 0.42); border: 1px solid rgba(91, 180, 248, 0.34);
+    color: var(--accent); box-shadow: 0 0 18px -4px rgba(91, 180, 248, 0.35);
+  }
+  .brand-title { font-size: .95rem; font-weight: 650; letter-spacing: -.01em; }
+  .brand-sub { font-size: .75rem; color: var(--dim); }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .conn-pill {
+    display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px;
+    border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--line);
+    font-size: .78rem; color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone, var(--dim)); flex: none; }
+  [data-state="good"], [data-state="online"] { --tone: var(--good); }
+  [data-state="warn"], [data-state="partial"] { --tone: var(--warn); }
+  [data-state="bad"], [data-state="error"], [data-state="offline"] { --tone: var(--bad); }
+  [data-state="unknown"], [data-state="loading"] { --tone: var(--dim); }
+  .conn-pill[data-state="online"] .dot { box-shadow: 0 0 8px rgba(74, 222, 159, 0.75); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 34px;
+    padding: 0 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--line); background: var(--bg-elev);
+    color: var(--fg); font-size: .8125rem; font-weight: 500;
+    transition: background .18s ease, border-color .18s ease, transform .12s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--control); border-color: var(--line-strong); }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: .48; cursor: default; }
+  .btn-primary {
+    background: rgba(30, 64, 108, 0.52); border-color: rgba(91, 180, 248, 0.45);
+    color: #cde8ff;
+  }
+  .btn-primary:hover:not(:disabled) { background: rgba(39, 82, 138, 0.65); border-color: rgba(125, 200, 255, 0.7); }
+  .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
+  .btn-danger { border-color: rgba(251, 113, 133, 0.36); color: #fda4af; }
+  .btn-danger:hover:not(:disabled) { background: rgba(251, 113, 133, 0.14); border-color: rgba(251, 113, 133, 0.65); }
+  .seg {
+    display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--radius-sm);
+    background: var(--bg-elev); border: 1px solid var(--line);
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted); font-size: .78rem;
+    min-height: 28px; padding: 0 10px; border-radius: 6px;
+    transition: background .16s ease, color .16s ease;
+  }
+  .seg button:hover { color: var(--fg); background: rgba(255, 255, 255, 0.05); }
+  .seg button[aria-pressed="true"] { background: rgba(91, 180, 248, 0.2); color: #d8eeff; }
+  main { flex: 1; padding: 18px 0 36px; }
+  .status-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px 18px; flex-wrap: wrap; margin-bottom: 14px;
+  }
+  .stats-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .stat-chip {
+    display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px;
+    border-radius: 8px; background: var(--bg-elev); border: 1px solid var(--line);
+    font-size: .78rem; color: var(--muted);
+  }
+  .stat-chip strong { font: 640 .92rem/1 var(--mono); color: var(--tone, var(--fg)); font-variant-numeric: tabular-nums; }
+  .meta-line { font-size: .78rem; color: var(--dim); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .notice {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 9px 14px; margin-bottom: 14px; border-radius: 10px;
+    background: rgba(15, 24, 38, 0.9); border: 1px solid var(--line);
+    color: var(--muted); font-size: .83rem;
+  }
+  .notice[data-state="partial"], .notice[data-state="error"], .notice[data-state="offline"] { color: var(--tone); border-color: rgba(251, 191, 36, 0.28); }
+  .notice[data-state="error"] { border-color: rgba(251, 113, 133, 0.35); }
+  .filter-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 10px; font-size: .78rem; color: var(--dim);
+  }
+  .filter-sep { width: 1px; height: 14px; background: var(--line); margin-inline: 2px; }
+  .filter-chip {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--bg-elev);
+    color: var(--muted); font-size: .76rem; transition: background .15s, border-color .15s, color .15s;
+  }
+  .filter-chip:hover { border-color: var(--line-strong); color: var(--fg); }
+  .filter-chip[aria-pressed="true"] { background: rgba(30, 64, 108, 0.58); border-color: rgba(91, 180, 248, 0.65); color: #dcefff; }
+  .topo-stage {
+    position: relative;
+    border-radius: var(--radius-lg);
+    border: 1px solid rgba(94, 146, 206, 0.24);
+    background-color: #070b12;
+    background-image:
+      radial-gradient(ellipse 75% 55% at 50% 42%, rgba(30, 64, 110, 0.16), transparent 72%),
+      radial-gradient(rgba(148, 163, 184, 0.16) 1.05px, transparent 1.05px);
+    background-size: 100% 100%, 24px 24px;
+    box-shadow: 0 22px 60px -24px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(148, 197, 255, 0.08);
+    overflow: hidden;
+    min-height: 440px;
+    height: clamp(440px, 58dvh, 660px);
+    user-select: none;
+    touch-action: none;
+  }
+  .topo-stage.edit-mode {
+    border-color: rgba(91, 180, 248, 0.72);
+    box-shadow: 0 0 0 1px rgba(91, 180, 248, 0.28), 0 22px 60px -24px rgba(0, 0, 0, 0.78);
+    background-image:
+      radial-gradient(ellipse 75% 55% at 50% 42%, rgba(30, 64, 110, 0.22), transparent 72%),
+      radial-gradient(rgba(125, 198, 255, 0.24) 1.15px, transparent 1.15px);
+  }
+  .topo-stage.edit-mode .node-g { cursor: move; }
+  .port-handle {
+    fill: #0b1626; stroke: #5bb4f8; stroke-width: 2; cursor: crosshair;
+    transition: r .14s ease, fill .14s ease;
+  }
+  .port-handle:hover { fill: #5bb4f8; }
+  .node-g.drop-target .node-box { stroke: #4ade9f !important; stroke-width: 2.4; }
+  .temp-wire { fill: none; stroke: #7dd3fc; stroke-width: 2.2; stroke-dasharray: 5 5; pointer-events: none; }
+  .canvas-pop {
+    position: absolute; z-index: 20; width: 256px; padding: 12px; border-radius: 12px;
+    background: rgba(11, 18, 30, 0.96); backdrop-filter: blur(12px);
+    border: 1px solid var(--line-strong); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+    display: flex; flex-direction: column; gap: 8px; font-size: .8rem;
+  }
+  .canvas-pop input, .canvas-pop select {
+    width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line);
+    background: #080e18; color: var(--fg); font-size: .79rem;
+  }
+  .topo-stage.panning { cursor: grabbing; }
+  .topo-stage:not(.panning) { cursor: grab; }
+  .topo-svg { width: 100%; height: 100%; display: block; }
+  .topo-hud-top {
+    position: absolute; top: 14px; left: 16px; right: 16px;
+    display: flex; align-items: center; justify-content: space-between;
+    pointer-events: none; gap: 10px; z-index: 5;
+  }
+  .topo-hint {
+    pointer-events: auto;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 11px; border-radius: 999px;
+    background: rgba(9, 15, 25, 0.78); backdrop-filter: blur(8px);
+    border: 1px solid rgba(100, 130, 168, 0.24);
+    font-size: .75rem; color: var(--muted);
+  }
+  .topo-controls {
+    position: absolute; right: 16px; bottom: 16px; z-index: 5;
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px; border-radius: 10px;
+    background: rgba(9, 15, 25, 0.84); backdrop-filter: blur(10px);
+    border: 1px solid rgba(100, 130, 168, 0.28);
+  }
+  .topo-controls button {
+    width: 30px; height: 30px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--muted); display: grid; place-items: center;
+    transition: background .15s, color .15s;
+  }
+  .topo-controls button:hover { background: rgba(91, 180, 248, 0.14); color: var(--fg); }
+  .topo-zoom-label { font: 500 .74rem/1 var(--mono); color: var(--dim); padding-inline: 5px; min-width: 44px; text-align: center; }
+  .topo-legend {
+    position: absolute; left: 16px; bottom: 16px; z-index: 5;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 6px 12px; border-radius: 10px;
+    background: rgba(9, 15, 25, 0.78); backdrop-filter: blur(8px);
+    border: 1px solid rgba(100, 130, 168, 0.22);
+    font-size: .73rem; color: var(--dim);
+  }
+  .topo-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend-dash { width: 14px; height: 2px; border-top: 2px dotted var(--entry); display: inline-block; }
+  .topo-hud-right { pointer-events: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .hud-btn {
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(9, 15, 25, 0.82); backdrop-filter: blur(8px);
+    border: 1px solid rgba(100, 130, 168, 0.28);
+    font-size: .74rem; color: var(--muted);
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .hud-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+  .hud-btn[aria-pressed="true"] { background: rgba(30, 64, 108, 0.52); border-color: rgba(91, 180, 248, 0.55); color: #d8eeff; }
+  /* SVG Interactive Nodes & Edges */
+  .node-g, .edge-g, .edge-pill-g, .entry-marker { transition: opacity .18s ease; }
+  .node-g { cursor: pointer; }
+  .node-box {
+    fill: url(#nodeBg);
+    stroke: rgba(96, 156, 224, 0.36);
+    stroke-width: 1.25;
+    transition: stroke .18s ease, filter .18s ease;
+  }
+  .node-g:hover .node-box, .node-g.active .node-box, .node-g.hi .node-box {
+    stroke: rgba(125, 198, 255, 0.88);
+    filter: url(#nodeGlowHover);
+  }
+  .node-g[data-role="user"] .node-box { stroke: rgba(232, 93, 158, 0.45); }
+  .node-g[data-role="user"]:hover .node-box, .node-g[data-role="user"].hi .node-box { stroke: rgba(244, 114, 182, 0.9); }
+  .node-g[data-state="warn"] .node-box { stroke: rgba(251, 191, 36, 0.44); }
+  .node-g[data-state="bad"] .node-box { stroke: rgba(251, 113, 133, 0.56); }
+  .edge-g { cursor: pointer; }
+  .edge-hit { fill: none; stroke: transparent; stroke-width: 18; }
+  .edge-casing { fill: none; stroke: #070b12; stroke-width: 6; stroke-linecap: round; pointer-events: none; }
+  .edge-path {
+    fill: none; stroke: #4d6382; stroke-width: 1.75;
+    stroke-linecap: round; stroke-linejoin: round;
+    transition: stroke .18s ease, stroke-width .18s ease;
+  }
+  .edge-g.edge-user .edge-path { stroke: #e85d9e; stroke-dasharray: 4 6; animation: entryDash 1.4s linear infinite; }
+  .edge-g.edge-user[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.85); }
+  .edge-g.edge-user[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.9); }
+  .edge-g.edge-user:hover .edge-path, .edge-g.edge-user.hi .edge-path { stroke: #f472b6; stroke-width: 2.4; }
+  .edge-g[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.72); }
+  .edge-g[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.8); }
+  .edge-g:hover .edge-path, .edge-g.active .edge-path, .edge-g.hi .edge-path { stroke: #7dd3fc; stroke-width: 2.4; }
+  .edge-g.hi-main .edge-path { stroke: #a5e3ff; stroke-width: 2.9; }
+  .edge-pill-g { cursor: pointer; }
+  .edge-pill-bg {
+    fill: #0b121e; stroke: rgba(100, 128, 166, 0.52); stroke-width: 1.15;
+    transition: stroke .18s ease, fill .18s ease;
+  }
+  .edge-pill-g:hover .edge-pill-bg, .edge-pill-g.active .edge-pill-bg, .edge-pill-g.hi .edge-pill-bg {
+    fill: #122136; stroke: rgba(125, 198, 255, 0.95); stroke-width: 1.45;
+  }
+  .edge-pill-text { font: 600 12.5px/1 var(--mono); dominant-baseline: central; text-anchor: middle; }
+  .topo-svg.has-hover .edge-g:not(.hi),
+  .topo-svg.has-hover .edge-pill-g:not(.hi) { opacity: 0.14; }
+  .topo-svg.has-hover .node-g:not(.hi) { opacity: 0.42; }
+  .topo-svg.has-hover .entry-marker:not(.hi) { opacity: 0.25; }
+  @keyframes entryDash { to { stroke-dashoffset: -14; } }
+  @keyframes statusPulse {
+    0% { transform: scale(1); opacity: 0.65; }
+    70% { transform: scale(2.35); opacity: 0; }
+    100% { transform: scale(2.35); opacity: 0; }
+  }
+  .status-ring { transform-box: fill-box; transform-origin: center; animation: statusPulse 2.6s cubic-bezier(0.2, 0.8, 0.2, 1) infinite; pointer-events: none; }
+  .flow-dot { pointer-events: none; filter: drop-shadow(0 0 4px currentColor); }
+  .topo-svg.has-hover .flow-dot-wrap:not(.hi) { opacity: 0.08; }
+  .node-traffic-badge { font: 600 10.5px/1 var(--mono); fill: #7dd3fc; }
+  .traffic-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 11px; border-radius: 9px; background: rgba(15, 24, 38, 0.82); border: 1px solid var(--line); font-size: .8rem; }
+  .traffic-vals { font: 600 .8rem/1.3 var(--mono); display: flex; gap: 10px; font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) {
+    .entry-line, .status-ring, .flow-dot-wrap { animation: none !important; display: none; }
+  }
+  .entry-line { stroke: var(--entry); stroke-width: 1.8; stroke-dasharray: 2 5; stroke-linecap: round; fill: none; animation: entryDash 1.3s linear infinite; }
+  .list-section { margin-top: 20px; }
+  .list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .list-head h2 { font-size: .95rem; font-weight: 640; color: var(--fg); }
+  .list-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+  .mini-card {
+    display: flex; flex-direction: column; gap: 10px; text-align: left; width: 100%;
+    padding: 12px 14px; border-radius: var(--radius-md);
+    background: rgba(13, 21, 34, 0.86); border: 1px solid var(--line);
+    transition: border-color .18s, transform .14s, background .18s;
+  }
+  .mini-card:hover { border-color: var(--line-strong); background: rgba(18, 29, 46, 0.94); transform: translateY(-1px); }
+  .mini-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .mini-route { font-size: .88rem; font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; flex: 1; }
+  .mini-route .arr { color: var(--dim); font-weight: 400; }
+  .mini-metrics { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; border-top: 1px solid rgba(100, 130, 168, 0.14); padding-top: 9px; }
+  .mini-metrics dt { font-size: .7rem; color: var(--dim); }
+  .mini-metrics dd { font: 600 .9rem/1.3 var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .mini-rtt { color: var(--tone, var(--good-soft)); font-size: 1.05rem !important; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; flex: none; white-space: nowrap;
+    border-radius: 999px; font-size: .72rem; border: 1px solid var(--line);
+    background: rgba(8, 13, 20, 0.72); color: var(--tone, var(--muted));
+  }
+  .drawer-backdrop {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(3, 6, 12, 0.56); backdrop-filter: blur(4px);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 60;
+    width: min(500px, 100%);
+    background: linear-gradient(180deg, #0e1624 0%, #090f19 100%);
+    border-left: 1px solid var(--line-strong);
+    box-shadow: -18px 0 50px rgba(0, 0, 0, 0.65);
+    display: flex; flex-direction: column;
+    transform: translateX(102%); transition: transform .2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    padding: 16px 20px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  }
+  .drawer-head > div:first-child { min-width: 0; flex: 1; }
+  .drawer-head h3 { font-size: 1.05rem; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+  .drawer-sub { font: .76rem/1.5 var(--mono); color: var(--dim); margin-top: 3px; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px 26px; display: flex; flex-direction: column; gap: 16px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .kpi-box {
+    padding: 12px 14px; border-radius: var(--radius-md);
+    background: rgba(15, 24, 38, 0.88); border: 1px solid var(--line);
+  }
+  .kpi-box dt { font-size: .74rem; color: var(--muted); }
+  .kpi-box dd { font: 640 1.35rem/1.25 var(--mono); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi-box small { display: block; font: .72rem/1.4 var(--sans); color: var(--dim); margin-top: 3px; }
+  .chart-card {
+    padding: 14px; border-radius: var(--radius-md);
+    background: rgba(11, 18, 29, 0.9); border: 1px solid var(--line);
+  }
+  .chart-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .plot { position: relative; }
+  .plot canvas { display: block; width: 100%; height: 188px; }
+  .plot[data-ready="true"] { cursor: crosshair; }
+  .plot-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: .82rem; pointer-events: none; }
+  .tooltip {
+    position: absolute; top: 8px; left: 0; z-index: 2; pointer-events: none;
+    padding: 5px 9px; border-radius: 7px; background: #09101a;
+    border: 1px solid var(--line-strong); color: var(--fg);
+    font: .74rem/1.4 var(--mono); white-space: nowrap;
+  }
+  .chart-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(100, 130, 168, 0.16); }
+  .chart-stats div { font-size: .72rem; color: var(--dim); }
+  .chart-stats b { display: block; color: var(--fg); font: 600 .86rem/1.4 var(--mono); margin-top: 1px; }
+  .ed-tip {
+    padding: 9px 11px; border-radius: 9px; font-size: .76rem; line-height: 1.5; color: var(--muted);
+    background: rgba(91, 180, 248, 0.08); border: 1px solid rgba(91, 180, 248, 0.24);
+  }
+  .ed-sec-title { font-size: .78rem; font-weight: 600; color: var(--muted); margin: 12px 0 6px; display: flex; justify-content: space-between; align-items: center; }
+  .ed-probe-card {
+    padding: 10px 12px; border-radius: 10px; display: flex; flex-direction: column; gap: 8px;
+    background: rgba(15, 24, 38, 0.85); border: 1px solid var(--line);
+  }
+  .ed-inline-map { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center; }
+  .ed-inline-map select { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: #09101b; font-size: .78rem; width: 100%; }
+  .btn-xs { min-height: 26px; padding: 0 8px; font-size: .74rem; }
+  .pub-card {
+    padding: 13px; border-radius: var(--radius-md); display: flex; flex-direction: column; gap: 9px;
+    background: rgba(18, 33, 54, 0.65); border: 1px solid rgba(91, 180, 248, 0.34);
+  }
+  .tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(7, 11, 18, 0.85); border: 1px solid var(--line); }
+  .tabs button {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    padding: 7px 10px; border-radius: 7px; font-size: .8rem; font-weight: 500;
+  }
+  .tabs button[aria-selected="true"] { background: rgba(91, 180, 248, 0.2); color: #dcefff; }
+  .ed-list { display: flex; flex-direction: column; gap: 8px; }
+  .ed-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 10px;
+    background: rgba(15, 24, 38, 0.85); border: 1px solid var(--line);
+  }
+  .ed-item-main { min-width: 0; flex: 1; }
+  .ed-item-title { font-size: .86rem; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ed-item-sub { font: .73rem/1.4 var(--mono); color: var(--dim); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ed-tag { font-size: .68rem; padding: 1px 6px; border-radius: 5px; background: rgba(91, 180, 248, 0.14); color: #9cd4ff; border: 1px solid rgba(91, 180, 248, 0.28); }
+  .ed-tag.user { background: rgba(232, 93, 158, 0.16); color: #f9a8d4; border-color: rgba(232, 93, 158, 0.42); }
+  .ed-tag.entry { background: rgba(91, 180, 248, 0.14); color: #9cd4ff; border-color: rgba(91, 180, 248, 0.34); }
+  .ed-tag.exit { background: rgba(74, 222, 159, 0.12); color: #86efac; border-color: rgba(74, 222, 159, 0.28); }
+  .ed-tag.auto { background: rgba(251, 191, 36, 0.12); color: #fde68a; border-color: rgba(251, 191, 36, 0.3); }
+  .ed-form {
+    padding: 14px; border-radius: var(--radius-md);
+    background: rgba(11, 18, 29, 0.92); border: 1px solid var(--line-strong);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .ed-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: .74rem; color: var(--muted); }
+  .field input, .field select, .field textarea {
+    width: 100%; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: #09101b; color: var(--fg);
+    font-size: .83rem;
+  }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); outline: none; }
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border-radius: 10px;
+    background: rgba(15, 24, 38, 0.72); border: 1px solid var(--line);
+    font-size: .83rem;
+  }
+  .switch-row small { display: block; font-size: .73rem; color: var(--dim); margin-top: 2px; }
+  .switch-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); flex: none; cursor: pointer; }
+  .probe-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .probe-tabs button {
+    padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg-elev); font: .78rem/1.2 var(--mono); color: var(--muted);
+  }
+  .probe-tabs button[aria-pressed="true"] { border-color: var(--accent); background: rgba(91, 180, 248, 0.16); color: #e2f2ff; }
+  .node-link-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; text-align: left; padding: 11px 13px; border-radius: 10px;
+    background: rgba(15, 24, 38, 0.85); border: 1px solid var(--line);
+    transition: border-color .16s, background .16s;
+  }
+  .node-link-row:hover { border-color: var(--line-strong); background: rgba(20, 32, 50, 0.94); }
+  footer { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--dim); font-size: .79rem; }
+  footer details { margin-top: 6px; }
+  footer summary { cursor: pointer; color: var(--muted); width: fit-content; }
+  footer details p { max-width: 74ch; margin-top: 4px; }
+  .flag-inline { display: inline-flex; align-items: center; vertical-align: -2px; }
+  @media (max-width: 720px) {
+    .wrap { width: calc(100% - 24px); }
+    .filter-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 10px; font-size: .78rem; color: var(--dim);
+  }
+  .filter-sep { width: 1px; height: 14px; background: var(--line); margin-inline: 2px; }
+  .filter-chip {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--bg-elev);
+    color: var(--muted); font-size: .76rem; transition: background .15s, border-color .15s, color .15s;
+  }
+  .filter-chip:hover { border-color: var(--line-strong); color: var(--fg); }
+  .filter-chip[aria-pressed="true"] { background: rgba(30, 64, 108, 0.58); border-color: rgba(91, 180, 248, 0.65); color: #dcefff; }
+  .topo-stage { height: 460px; min-height: 400px; }
+    .topo-legend { display: none; }
+    .ed-row, .chart-stats { grid-template-columns: 1fr 1fr; }
+    .drawer { width: 100vw; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+<header class="top">
+  <div class="wrap top-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor"/><circle cx="7.5" cy="17" r="1" fill="currentColor"/></svg>
+      </span>
+      <div>
+        <div class="brand-title">Netdata 链路拓扑监控</div>
+        <div class="brand-sub" id="brand-sub">自动适配 Netdata 探测 · 点击节点或连线查看详情</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="conn-pill" id="connection" data-state="loading" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connection-label">连接数据源中</span>
+      </div>
+      <div class="seg" role="group" aria-label="统计与走势时间范围">
+        <button type="button" data-range="30" aria-pressed="true">30 分钟</button>
+        <button type="button" data-range="60" aria-pressed="false">1 小时</button>
+        <button type="button" data-range="360" aria-pressed="false">6 小时</button>
+      </div>
+      <button type="button" class="btn" id="toggle-drag-edit" aria-pressed="false">画布拖拽编辑</button>
+      <button type="button" class="btn btn-primary" id="open-editor">探针与配置</button>
+      <button type="button" class="btn" id="refresh" disabled><span id="refresh-label">刷新</span></button>
+      <button type="button" class="btn" id="share" disabled>导出快照</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="status-bar">
+    <div class="stats-strip" aria-label="链路状态汇总">
+      <span class="stat-chip" data-state="good"><span class="dot"></span>正常 <strong id="count-good">—</strong></span>
+      <span class="stat-chip" data-state="warn"><span class="dot"></span>告警 <strong id="count-warn">—</strong></span>
+      <span class="stat-chip" data-state="bad"><span class="dot"></span>异常 <strong id="count-bad">—</strong></span>
+      <span class="stat-chip" data-state="unknown"><span class="dot"></span>未知 <strong id="count-unknown">—</strong></span>
+    </div>
+    <div class="meta-line">
+      <span id="range-note">统计与走势：近 30 分钟</span>
+      <span id="last-update">等待首次采样 · UTC+8</span>
+    </div>
+  </div>
+  <div class="notice" id="notice" role="status">
+    <span id="notice-text">正在读取探测数据…</span>
+    <span id="notice-actions"></span>
+  </div>
+  <div class="filter-bar" id="topo-filter-bar" aria-label="按入口或落地筛选拓扑视图"></div>
+  <section class="topo-stage" id="topo-stage" aria-label="网络拓扑可视化画布">
+    <div class="topo-hud-top">
+      <span class="topo-hint" id="topo-hint">悬停节点或延迟胶囊高亮对应路线 · 点击查看详情</span>
+      <div class="topo-hud-right">
+        <button type="button" class="hud-btn" id="btn-auto-align" hidden title="清除手动位置并按后端探测自动对齐">自动对齐排版</button>
+        <button type="button" class="hud-btn" id="toggle-edge-style" aria-pressed="true" title="切换平滑流线或直角折线">平滑流线</button>
+        <button type="button" class="hud-btn" id="toggle-route-tag" aria-pressed="false" title="在延迟胶囊中附带目标节点名">显示目标名</button>
+        <span class="topo-hint" id="topo-count">节点 0 · 探测链路 0</span>
+      </div>
+    </div>
+    <div class="canvas-pop" id="canvas-pop" hidden></div>
+    <svg class="topo-svg" id="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="topo-legend" aria-hidden="true">
+      <span><i class="legend-dash"></i>入口流量</span>
+      <span data-state="good"><span class="dot"></span>正常 (&lt;60ms)</span>
+      <span data-state="warn"><span class="dot"></span>告警 (≥60ms / 1%失败)</span>
+      <span data-state="bad"><span class="dot"></span>异常 (≥120ms / 10%失败)</span>
+    </div>
+    <div class="topo-controls" aria-label="画布缩放控制">
+      <button type="button" id="zoom-out" title="缩小">−</button>
+      <span class="topo-zoom-label" id="zoom-label">100%</span>
+      <button type="button" id="zoom-in" title="放大">+</button>
+      <button type="button" id="zoom-fit" title="自适应居中">⌖</button>
+    </div>
+  </section>
+  <section class="list-section" id="list-section">
+    <div class="list-head">
+      <h2>活跃探测明细</h2>
+      <span class="meta-line" id="share-status" role="status"></span>
+    </div>
+    <div class="list-grid" id="mini-grid"></div>
+  </section>
+  <footer>
+    <p>节点与链路支持在线自定义编辑（自动保存在浏览器本地，可导出 JSON 备份）；新增或移除 Netdata 探测后自动适配拓扑。面板时间为 UTC+8。</p>
+    <details>
+      <summary>采样、60 秒均值与告警规则</summary>
+      <p>每条链路每 5 秒尝试建立一次 TCP 连接，超过 2 秒计为超时。延迟大数字与连线标签取近 60 秒内成功探测的平均值。</p>
+      <p>TCP 失败率为失败次数（含超时）除以有效探测次数；ICMP 丢包率为未回包数除以发包数。建连耗时 ≥60 ms 或近 5 分钟失败率 ≥1% 告警；≥120 ms 或 ≥10% 标为异常。</p>
+    </details>
+  </footer>
+</main>
+</div>
+<div class="drawer-backdrop" id="backdrop"></div>
+<aside class="drawer" id="detail-drawer" aria-label="探测详细信息" aria-hidden="true">
+  <header class="drawer-head">
+    <div>
+      <h3 id="detail-title">探测详情</h3>
+      <div class="drawer-sub" id="detail-sub"></div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="btn" id="detail-edit-btn">编辑</button>
+      <button type="button" class="btn btn-ghost" id="detail-close" aria-label="关闭">✕</button>
+    </div>
+  </header>
+  <div class="drawer-body" id="detail-body"></div>
+</aside>
+
+<aside class="drawer" id="editor-drawer" aria-label="拓扑编排器" aria-hidden="true">
+  <header class="drawer-head">
+    <div>
+      <h3>编排拓扑展示（入口 / 中转 / 落地）</h3>
+      <div class="drawer-sub">纯前端展示编排，不改后端探测 · 支持一键导出固化版 index.html</div>
+    </div>
+    <button type="button" class="btn btn-ghost" id="editor-close" aria-label="关闭">✕</button>
+  </header>
+  <div class="drawer-body">
+    <div class="ed-tip">修改会即时保存到当前浏览器；如需让所有访客看到最新拓扑，请切到「发布与备份」一键导出新的 <code>index.html</code> 覆盖上线，或复制带配置的分享链接。</div>
+    <div class="tabs" role="tablist" id="editor-tabs">
+      <button type="button" role="tab" data-tab="nodes" aria-selected="true">节点编排</button>
+      <button type="button" role="tab" data-tab="edges" aria-selected="false">探针与归属</button>
+      <button type="button" role="tab" data-tab="settings" aria-selected="false">发布与备份</button>
+    </div>
+    <div id="editor-content"></div>
+  </div>
+</aside>
+<script>
+(() => {
+  'use strict';
+  const INITIAL_HTML = '<!doctype html>\n<html lang="zh-CN">\n' + document.head.outerHTML + '\n<body>\n' + document.body.innerHTML + '\n</body>\n</html>\n';
+  const STORAGE_KEY = 'netdata_topo_ping_v1';
+  const TOKEN_KEY = 'netdata_topo_admin_token';
+  const RANGES = {
+    30: {label:'30 分钟', points:60},
+    60: {label:'1 小时', points:90},
+    360: {label:'6 小时', points:120}
+  };
+  const THRESHOLDS = {rtt:{warn:60, bad:120}, failure:{warn:1, bad:10}};
+  const PROBE_LABELS = {success:'成功', timeout:'超时', failed:'失败'};
+  const STATE_LABELS = {good:'正常', warn:'告警', bad:'异常', unknown:'未知', loading:'读取中'};
+  const ROLE_LABELS = {user:'用户', entry:'入口', relay:'中转', exit:'落地'};
+  const FLAGS = {
+    CN: {name:'中国大陆', svg:'<rect width="18" height="12" rx="1.5" fill="#de2910"/><polygon points="3.6,2.1 4.1,3.7 5.8,3.7 4.4,4.6 4.9,6.2 3.6,5.2 2.3,6.2 2.8,4.6 1.4,3.7 3.1,3.7" fill="#ffde00"/><circle cx="7.2" cy="2.1" r=".55" fill="#ffde00"/><circle cx="8.2" cy="3.4" r=".55" fill="#ffde00"/><circle cx="8.1" cy="5.0" r=".55" fill="#ffde00"/><circle cx="7.0" cy="6.1" r=".55" fill="#ffde00"/>'},
+    HK: {name:'中国香港', svg:'<rect width="18" height="12" rx="1.5" fill="#de2910"/><g fill="#fff" transform="translate(9 6)"><ellipse rx="1.1" ry="2.6" transform="rotate(0) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(72) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(144) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(216) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(288) translate(0,-1.4)"/></g>'},
+    SG: {name:'新加坡', svg:'<rect width="18" height="6" rx="1.2" fill="#ef3340"/><rect y="6" width="18" height="6" rx="1.2" fill="#ffffff"/><circle cx="4.6" cy="3" r="1.9" fill="#fff"/><circle cx="5.3" cy="3" r="1.6" fill="#ef3340"/><circle cx="6.8" cy="2.1" r=".42" fill="#fff"/><circle cx="7.7" cy="2.9" r=".42" fill="#fff"/><circle cx="7.3" cy="4.0" r=".42" fill="#fff"/><circle cx="6.1" cy="4.0" r=".42" fill="#fff"/><circle cx="5.8" cy="2.9" r=".42" fill="#fff"/>'},
+    JP: {name:'日本', svg:'<rect width="18" height="12" rx="1.5" fill="#ffffff"/><circle cx="9" cy="6" r="3.2" fill="#bc002d"/>'},
+    US: {name:'美国', svg:'<rect width="18" height="12" rx="1.5" fill="#fff"/><path d="M0 1h18M0 3.2h18M0 5.4h18M0 7.6h18M0 9.8h18M0 11.4h18" stroke="#b22234" stroke-width="1.1"/><rect width="8" height="6.4" fill="#3c3b6e"/>'},
+    TW: {name:'中国台湾', svg:'<rect width="18" height="12" rx="1.5" fill="#fe0000"/><rect width="8.5" height="6.2" fill="#000095"/><circle cx="4.25" cy="3.1" r="1.6" fill="#fff"/>'},
+    KR: {name:'韩国', svg:'<rect width="18" height="12" rx="1.5" fill="#fff"/><circle cx="9" cy="6" r="2.7" fill="#cd2e3a"/><path d="M6.3 6a2.7 2.7 0 0 0 5.4 0a1.35 1.35 0 0 1-2.7 0a1.35 1.35 0 0 0-2.7 0" fill="#0047a0"/>'},
+    DE: {name:'德国', svg:'<rect width="18" height="4" fill="#111"/><rect y="4" width="18" height="4" fill="#dd0000"/><rect y="8" width="18" height="4" fill="#ffce00"/>'},
+    GB: {name:'英国', svg:'<rect width="18" height="12" rx="1.5" fill="#012169"/><path d="M0 0l18 12M18 0L0 12" stroke="#fff" stroke-width="2.2"/><path d="M0 0l18 12M18 0L0 12" stroke="#c8102e" stroke-width="1"/><path d="M9 0v12M0 6h18" stroke="#fff" stroke-width="3.2"/><path d="M9 0v12M0 6h18" stroke="#c8102e" stroke-width="1.8"/>'},
+    OTHER: {name:'通用节点', svg:'<rect width="18" height="12" rx="1.5" fill="#1e3a5f"/><circle cx="9" cy="6" r="3.6" fill="none" stroke="#7dd3fc" stroke-width="1"/><path d="M5.4 6h7.2M9 2.4v7.2" stroke="#7dd3fc" stroke-width=".9"/>'}
+  };
+  /*__DEFAULT_CONFIG_START__*/
+  const DEFAULT_CONFIG = {
+    version: 2,
+    settings: { autoDiscover: true, autoHideRemoved: true, showList: true, edgeStyle: 'curve', showRouteTag: false },
+    nodes: [
+      {id:'entry-a', name:'入口节点 A', flag:'CN', role:'entry', subtitle:'入口'},
+      {id:'entry-b', name:'入口节点 B', flag:'CN', role:'entry', subtitle:'入口'},
+      {id:'relay-hk', name:'中转节点 HK', flag:'HK', role:'relay', subtitle:'中转 · 198.51.*.*'},
+      {id:'exit-sg', name:'落地节点 SG', flag:'SG', role:'exit', subtitle:'落地 · 203.0.*.*'}
+    ],
+    edges: [
+      {id:'e-a-hk', from:'entry-a', to:'relay-hk', probeKey:'entry-a-hk', ipMask:'198.51.*.*'},
+      {id:'e-b-hk', from:'entry-b', to:'relay-hk', probeKey:'entry-b-hk', ipMask:'198.51.*.*'},
+      {id:'e-hk-sg', from:'relay-hk', to:'exit-sg', probeKey:'hk-sg', ipMask:'203.0.*.*'}
+    ]
+  };
+  /*__DEFAULT_CONFIG_END__*/
+  const PERIOD = 5000, TIMEOUT = 8000, RECENT_SECONDS = 300;
+  const TCP_METRICS = ['rtt','probe','failure'];
+  const standalone = location.protocol === 'file:';
+  const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit'});
+  const clockSeconds = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  const chartTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+  const snapshotTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  const byId = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const num = (v, d) => Number.isFinite(v) ? v.toFixed(d) : '—';
+  const ratio = (n, d) => d > 0 ? num(100 * n / d, 2) : '—';
+  const flagSvgHtml = (code, w = 18, h = 12) => '<svg class="flag-inline" width="' + w + '" height="' + h + '" viewBox="0 0 18 12" aria-hidden="true">' + (FLAGS[code] || FLAGS.OTHER).svg + '</svg>';
+  let config = loadConfig();
+  let range = 30, timer = null, liveRequest = null, historyRequest = null, nextHistory = 0, restart = false;
+  let failures = 0, lastUpdate = null, latestSnapshot = null, attempted = false, historyPhase = 'loading';
+  let demoMode = false;
+  const values = {};
+  const histories = new Map();
+  let discoveredKeys = new Set();
+  let hasLiveDiscovery = false;
+  let autoNodes = [], autoEdges = [];
+  let activeSelection = null; // {type:'edge'|'node', id:string, probeKey?:string}
+  let activeFilter = null; // null or nodeId
+  let canvasEditMode = false;
+  let editorTab = 'nodes', editingItem = null;
+
+  function cloneDefault() { return JSON.parse(JSON.stringify(DEFAULT_CONFIG)); }
+
+  function encodeConfigHash(cfg) {
+    const bytes = new TextEncoder().encode(JSON.stringify(cfg));
+    let bin = ''; bytes.forEach(b => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeConfigHash(str) {
+    const pad = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    const bin = atob(pad);
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  function normalizeConfig(parsed) {
+    if (!parsed || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
+    return {
+      version: 2,
+      settings: {...DEFAULT_CONFIG.settings, ...(parsed.settings || {})},
+      nodes: parsed.nodes,
+      edges: parsed.edges,
+      hiddenProbes: Array.isArray(parsed.hiddenProbes) ? parsed.hiddenProbes : []
+    };
+  }
+
+  function loadConfig() {
+    try {
+      const m = location.hash.match(/(?:^#|&)cfg=([A-Za-z0-9_-]+)/);
+      if (m) {
+        const fromHash = normalizeConfig(decodeConfigHash(m[1]));
+        if (fromHash) return fromHash;
+      }
+    } catch {}
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return cloneDefault();
+      return normalizeConfig(JSON.parse(raw)) || cloneDefault();
+    } catch {
+      return cloneDefault();
+    }
+  }
+
+  function exportBakedHtml() {
+    const markerRe = /\/\*__DEFAULT_CONFIG_START__\*\/[\s\S]*?\/\*__DEFAULT_CONFIG_END__\*\//;
+    const bakedCfg = '/*__DEFAULT_CONFIG_START__*/\n  const DEFAULT_CONFIG = ' + JSON.stringify(config, null, 2).replace(/\n/g, '\n  ') + ';\n  /*__DEFAULT_CONFIG_END__*/';
+    const nextHtml = INITIAL_HTML.replace(markerRe, () => bakedCfg);
+    const blob = new Blob([nextHtml], {type:'text/html;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'index.html';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function saveConfig() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch {}
+  }
+
+  const PREFIX_HINTS = {
+    cn:{name:'CN-入口',flag:'CN',role:'entry'}, hk:{name:'HK-节点',flag:'HK',role:'relay'},
+    sg:{name:'SG-落地',flag:'SG',role:'exit'}, jp:{name:'JP-落地',flag:'JP',role:'exit'},
+    us:{name:'US-落地',flag:'US',role:'exit'}, tw:{name:'TW-节点',flag:'TW',role:'exit'},
+    kr:{name:'KR-落地',flag:'KR',role:'exit'}, de:{name:'DE-落地',flag:'DE',role:'exit'},
+    uk:{name:'UK-落地',flag:'GB',role:'exit'}
+  };
+
+  function inferFlagFromName(text) {
+    const t = String(text || '').toLowerCase();
+    if (/hk|hongkong|香港/.test(t)) return 'HK';
+    if (/sg|singapore|新加坡/.test(t)) return 'SG';
+    if (/jp|japan|tokyo|osaka|日本|东京|大阪/.test(t)) return 'JP';
+    if (/us|usa|lax|sjc|美国|美西|洛杉矶/.test(t)) return 'US';
+    if (/tw|taiwan|taipei|台湾|台北/.test(t)) return 'TW';
+    if (/kr|korea|seoul|韩国|首尔/.test(t)) return 'KR';
+    if (/de|germany|fra|德国|法兰克福/.test(t)) return 'DE';
+    if (/uk|gb|london|英国|伦敦/.test(t)) return 'GB';
+    if (/cn|china|国内|入口|家宽|电信|联通|移动/.test(t)) return 'CN';
+    return 'OTHER';
+  }
+  const missingStreak = new Map();
+  let discoveredHostMap = new Map();
+  const serverMeta = {agents: [], probes: new Map()};
+
+  async function fetchServerMeta() {
+    if (standalone || demoMode) return;
+    try {
+      const res = await fetch('/api/probes/meta', {cache:'no-store'});
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.agents)) serverMeta.agents = data.agents;
+      serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
+      if (discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(); }
+    } catch {}
+  }
+
+  function inferEntryFromHost(hostTag) {
+    const raw = String(hostTag || '').trim();
+    if (!raw) return null;
+    const id = 'host-' + raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+    return {id: id === 'host-' ? ('host-' + raw.slice(0, 8)) : id, name: raw.slice(0, 14), flag: inferFlagFromName(raw), role: 'entry'};
+  }
+
+  function pruneMissingConfig(liveKeys) {
+    if (!config.settings.autoHideRemoved || !liveKeys.size) return false;
+    // If deployed to a brand-new server whose probes share zero overlap with untouched default preset, adopt live probes immediately
+    const configuredKeys = config.edges.map(e => e.probeKey).filter(Boolean);
+    if (configuredKeys.length && !localStorage.getItem(STORAGE_KEY) && configuredKeys.every(k => !liveKeys.has(k))) {
+      config.nodes = []; config.edges = [];
+      return true;
+    }
+    let changed = false;
+    const toRemove = new Set();
+    for (const e of config.edges) {
+      if (!e.probeKey) continue;
+      if (liveKeys.has(e.probeKey)) { missingStreak.delete(e.probeKey); continue; }
+      const n = (missingStreak.get(e.probeKey) || 0) + 1;
+      missingStreak.set(e.probeKey, n);
+      if (n >= 2) toRemove.add(e.probeKey);
+    }
+    if (!toRemove.size) return false;
+    const touched = new Set();
+    config.edges = config.edges.filter(e => {
+      if (e.probeKey && toRemove.has(e.probeKey)) {
+        touched.add(e.from); touched.add(e.to); changed = true; return false;
+      }
+      return true;
+    });
+    for (const nid of touched) {
+      if (!config.edges.some(e => e.from === nid || e.to === nid)) {
+        config.nodes = config.nodes.filter(n => n.id !== nid);
+      }
+    }
+    if (changed) saveConfig();
+    return changed;
+  }
+
+  function syncDiscoveredProbes(keys, hostMap) {
+    discoveredKeys = new Set(keys);
+    if (hostMap) discoveredHostMap = new Map(hostMap);
+    hasLiveDiscovery = discoveredKeys.size > 0;
+    const pruned = pruneMissingConfig(discoveredKeys);
+    autoNodes = [];
+    autoEdges = [];
+    if (!config.settings.autoDiscover || !discoveredKeys.size) return pruned;
+    const bound = new Set(config.edges.map(e => e.probeKey).filter(Boolean));
+    const allNodes = () => [...config.nodes, ...autoNodes];
+    const findNode = pred => allNodes().find(pred);
+    const ensureAutoNode = (id, name, flag, role, subtitle) => {
+      let node = findNode(n => n.id === id || (n.name.toLowerCase() === name.toLowerCase() && n.role === role));
+      if (!node) {
+        node = {id, name, flag, role, subtitle, auto:true};
+        autoNodes.push(node);
+      }
+      return node.id;
+    };
+    const hiddenSet = new Set(config.hiddenProbes || []);
+    for (const key of discoveredKeys) {
+      if (bound.has(key) || hiddenSet.has(key)) continue;
+      const sm = serverMeta.probes.get(key);
+      if (sm) {
+        const ag = serverMeta.agents.find(a => a.id === sm.agent) || inferEntryFromHost(sm.agent) || {id:sm.agent, name:sm.agent};
+        const agentId = ensureAutoNode(ag.id, ag.name, 'CN', 'entry', '入口');
+        const peerId = ensureAutoNode('auto-meta-' + key, sm.name, sm.flag || 'CN', sm.role || 'user', `${ROLE_LABELS[sm.role] || '用户'} · ${sm.ipMask || ''}`);
+        const isUser = (sm.role || 'user') === 'user';
+        autoEdges.push({id:'auto-edge-' + key, from:isUser ? peerId : agentId, to:isUser ? agentId : peerId, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
+        continue;
+      }
+      const parts = key.split('-').filter(Boolean);
+      const hostHint = inferEntryFromHost(discoveredHostMap.get(key));
+      const isUserKey = /^u-/.test(key) || /-u[a-z0-9]{4,}$/.test(key);
+      let fromId = null, toId = null;
+      if (isUserKey) {
+        const ag = hostHint || (parts[0] && PREFIX_HINTS[parts[0].toLowerCase()] ? {id:parts[0].toLowerCase(), ...PREFIX_HINTS[parts[0].toLowerCase()]} : null);
+        const entryId = ag ? ensureAutoNode(ag.id, ag.name, ag.flag || 'CN', 'entry', '入口') : (findNode(n => n.role === 'entry')?.id || ensureAutoNode('auto-entry', '默认入口', 'CN', 'entry', '入口'));
+        fromId = ensureAutoNode('auto-usr-' + key, key, 'CN', 'user', '用户 · 自动识别');
+        toId = entryId;
+      } else if (parts.length >= 2 && PREFIX_HINTS[parts[0].toLowerCase()]) {
+        const h = PREFIX_HINTS[parts[0].toLowerCase()];
+        const rest = parts.slice(1).join(' ');
+        fromId = ensureAutoNode(parts[0].toLowerCase(), h.name, h.flag, h.role, ROLE_LABELS[h.role]);
+        const existingTarget = findNode(n => n.id === 'ix-' + parts.slice(1).join('-') + '-node' || n.name.toLowerCase() === rest.toLowerCase());
+        toId = existingTarget ? existingTarget.id : ensureAutoNode('auto-dst-' + key, rest.toUpperCase(), inferFlagFromName(rest), 'exit', '自动识别 · 落地');
+      } else {
+        const entry = hostHint ? ensureAutoNode(hostHint.id, hostHint.name, 'CN', 'entry', '入口') : (findNode(n => n.role === 'entry')?.id || ensureAutoNode('auto-entry', '默认入口', 'CN', 'entry', '入口'));
+        fromId = entry;
+        toId = ensureAutoNode('auto-dst-' + key, key, inferFlagFromName(key), 'exit', '自动识别 · 落地');
+      }
+      if (fromId === toId) toId = ensureAutoNode('auto-dst-' + key, key, inferFlagFromName(key), 'exit', '自动识别');
+      autoEdges.push({id:'auto-edge-' + key, from:fromId, to:toId, probeKey:key, ipMask:'自动识别', auto:true});
+    }
+    return pruned;
+  }
+
+  function getActiveGraph() {
+    const allNodes = [...config.nodes, ...autoNodes];
+    const allEdges = [...config.edges, ...autoEdges];
+    const hideRemoved = config.settings.autoHideRemoved && hasLiveDiscovery;
+    const nodeIds = new Set(allNodes.map(n => n.id));
+    const visibleEdges = allEdges.filter(e => {
+      if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) return false;
+      if (!e.probeKey) return true; // static topology hop
+      if (hideRemoved && !discoveredKeys.has(e.probeKey)) return false;
+      return true;
+    });
+    const usedIds = new Set();
+    visibleEdges.forEach(e => { usedIds.add(e.from); usedIds.add(e.to); });
+    const visibleNodes = allNodes.filter(n => !hideRemoved || usedIds.has(n.id) || !allEdges.some(e => e.from === n.id || e.to === n.id));
+    return {nodes: visibleNodes, edges: visibleEdges, allNodes, allEdges};
+  }
+
+  function traceReachable(startUpIds, startDownIds, edges) {
+    const nodeIds = new Set([...startUpIds, ...startDownIds]);
+    const edgeSet = new Set();
+    const walk = (seeds, forward) => {
+      const q = [...seeds], seen = new Set(seeds);
+      while (q.length) {
+        const cur = q.shift();
+        for (const e of edges) {
+          const match = forward ? e.from === cur : e.to === cur;
+          if (!match) continue;
+          const next = forward ? e.to : e.from;
+          edgeSet.add(e);
+          nodeIds.add(next);
+          if (!seen.has(next)) { seen.add(next); q.push(next); }
+        }
+      }
+    };
+    walk(startUpIds, false);
+    walk(startDownIds, true);
+    return {nodeIds, edges: edgeSet};
+  }
+
+  function getFilteredGraph() {
+    const base = getActiveGraph();
+    if (!activeFilter || !base.nodes.some(n => n.id === activeFilter)) {
+      activeFilter = null;
+      return base;
+    }
+    const {nodeIds, edges} = traceReachable([activeFilter], [activeFilter], base.edges);
+    return {
+      ...base,
+      nodes: base.nodes.filter(n => nodeIds.has(n.id)),
+      edges: base.edges.filter(e => edges.has(e))
+    };
+  }
+
+  function renderFilterBar() {
+    const bar = byId('topo-filter-bar');
+    const {nodes} = getActiveGraph();
+    const users = nodes.filter(n => n.role === 'user');
+    const entries = nodes.filter(n => n.role === 'entry');
+    const exits = nodes.filter(n => n.role === 'exit');
+    if (nodes.length <= 2) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const chip = n => `<button type="button" class="filter-chip" data-filter-node="${esc(n.id)}" aria-pressed="${activeFilter === n.id}">${flagSvgHtml(n.flag, 14, 9)} ${esc(n.name)}</button>`;
+    const groups = [users, entries, exits].filter(g => g.length);
+    bar.innerHTML = `<span>视图筛选：</span>` +
+      `<button type="button" class="filter-chip" data-filter-node="" aria-pressed="${!activeFilter}">全部 (${nodes.length})</button>` +
+      groups.map(g => g.map(chip).join('')).join('<span class="filter-sep" aria-hidden="true"></span>');
+  }
+
+  function getTrackedProbeKeys() {
+    const keys = new Set(discoveredKeys);
+    config.edges.forEach(e => { if (e.probeKey) keys.add(e.probeKey); });
+    autoEdges.forEach(e => { if (e.probeKey) keys.add(e.probeKey); });
+    return [...keys];
+  }
+
+  function promoteAutoNode(id) {
+    const idx = autoNodes.findIndex(n => n.id === id);
+    if (idx < 0) return;
+    const copy = {...autoNodes[idx]}; delete copy.auto;
+    config.nodes.push(copy);
+    autoNodes.splice(idx, 1);
+    saveConfig();
+  }
+
+  function promoteAutoEdge(id) {
+    const idx = autoEdges.findIndex(e => e.id === id);
+    if (idx < 0) return;
+    const e = autoEdges[idx];
+    promoteAutoNode(e.from);
+    promoteAutoNode(e.to);
+    const copy = {...e}; delete copy.auto;
+    config.edges.push(copy);
+    autoEdges.splice(idx, 1);
+    saveConfig();
+  }
+  function readCell(cell) {
+    const value = Array.isArray(cell) ? cell[0] : cell;
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+
+  function discoverKeysFromLabels(labels, nodesMap = {}) {
+    const found = new Set(), hostMap = new Map();
+    const resolveHost = raw => (raw && nodesMap && nodesMap[raw]) ? String(nodesMap[raw]) : (raw || '');
+    for (const label of labels) {
+      if (typeof label !== 'string') continue;
+      const m1 = label.match(/^success,portcheck_(.+)\.port_(\d{1,5})_status(?:@(.+))?$/);
+      if (m1) { found.add(m1[1]); if (m1[3]) hostMap.set(m1[1], resolveHost(m1[3])); }
+      const m2 = label.match(/^sent,ping_(.+)\.host_packets_([a-zA-Z0-9_]+)(?:@(.+))?$/);
+      if (m2) { found.add(m2[1]); if (m2[3] && !hostMap.has(m2[1])) hostMap.set(m2[1], resolveHost(m2[3])); }
+    }
+    return {found, hostMap};
+  }
+
+  function formatRate(kbps) {
+    if (!Number.isFinite(kbps) || kbps < 0) return '—';
+    if (kbps < 1) return kbps < 0.05 ? '0 Kbps' : kbps.toFixed(1) + ' Kbps';
+    if (kbps < 1000) return Math.round(kbps) + ' Kbps';
+    if (kbps < 1e6) return (kbps / 1000).toFixed(kbps >= 1e5 ? 0 : kbps >= 1e4 ? 1 : 2) + ' Mbps';
+    return (kbps / 1e6).toFixed(2) + ' Gbps';
+  }
+
+  const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), range: 0, available: false };
+
+  function matchNodeHostName(node) {
+    if (!node || node.role === 'user' || node.trafficHost === '__none__') return null;
+    if (node.trafficHost && trafficState.byHost.has(node.trafficHost)) return node.trafficHost;
+    const keys = [...trafficState.byHost.keys()];
+    if (!keys.length) return null;
+    const name = String(node.name || '').trim().toLowerCase();
+    const id = String(node.id || '').toLowerCase();
+    for (const h of keys) {
+      const hl = h.toLowerCase();
+      if (hl === name || hl === id) return h;
+      const cjk = name.match(/[\u4e00-\u9fa5]{2,}/);
+      if (cjk && hl.includes(cjk[0])) return h;
+      if (id.length >= 3 && !id.startsWith('n-') && hl.includes(id)) return h;
+    }
+    return null;
+  }
+
+  function parseTrafficJson(json) {
+    const {labels, data} = json?.result ?? {};
+    if (!Array.isArray(labels) || !Array.isArray(data)) return null;
+    const nodesMap = json?.nodes || {};
+    const rows = data.filter(r => Array.isArray(r) && Number.isFinite(r[0])).sort((a, b) => a[0] - b[0]);
+    const pairs = new Map();
+    labels.forEach((lbl, idx) => {
+      if (typeof lbl !== 'string') return;
+      const m = lbl.match(/^(in|out),tunnel\.([^@]+)(?:@(.+))?$/);
+      if (!m) return;
+      const dir = m[1], tunnel = m[2], guid = m[3] || 'local';
+      const host = nodesMap[guid] || guid;
+      const id = `${tunnel}@${host}`;
+      if (!pairs.has(id)) pairs.set(id, {id, tunnel, host, guid, inCol:-1, outCol:-1});
+      pairs.get(id)[dir === 'in' ? 'inCol' : 'outCol'] = idx;
+    });
+    const out = new Map();
+    for (const [id, info] of pairs) {
+      const series = rows.map(r => {
+        const inV = info.inCol >= 0 ? (readCell(r[info.inCol]) ?? 0) : 0;
+        const outV = info.outCol >= 0 ? (readCell(r[info.outCol]) ?? 0) : 0;
+        return {time: r[0] * 1000, inV, outV};
+      });
+      out.set(id, {...info, series});
+    }
+    return out;
+  }
+
+  async function fetchTrafficLive(signal) {
+    if (standalone || demoMode) return;
+    try {
+      const params = new URLSearchParams({
+        contexts:'tunnel.traffic', after:'-30', points:'3',
+        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+      });
+      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      if (!res.ok) return;
+      const parsed = parseTrafficJson(await res.json());
+      if (!parsed || !parsed.size) return;
+      trafficState.available = true;
+      trafficState.live.clear();
+      trafficState.byHost.clear();
+      for (const [id, item] of parsed) {
+        const last = item.series.at(-1) || {inV:0, outV:0};
+        const rec = {id, tunnel:item.tunnel, host:item.host, inKbps:last.inV, outKbps:last.outV, totalKbps:last.inV + last.outV};
+        trafficState.live.set(id, rec);
+        if (!trafficState.byHost.has(item.host)) trafficState.byHost.set(item.host, {host:item.host, inKbps:0, outKbps:0, totalKbps:0, items:[]});
+        const agg = trafficState.byHost.get(item.host);
+        agg.inKbps += rec.inKbps; agg.outKbps += rec.outKbps; agg.totalKbps += rec.totalKbps;
+        agg.items.push(rec);
+      }
+    } catch {}
+  }
+
+  async function fetchTrafficHistory(selected, signal) {
+    if (standalone || demoMode) return;
+    try {
+      const params = new URLSearchParams({
+        contexts:'tunnel.traffic', after:String(-selected * 60), points:String(RANGES[selected].points),
+        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+      });
+      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      if (!res.ok) return;
+      const parsed = parseTrafficJson(await res.json());
+      if (!parsed || !parsed.size) return;
+      trafficState.available = true;
+      trafficState.history = parsed;
+      trafficState.range = selected;
+    } catch {}
+  }
+
+  function parseData(json) {
+    const {labels, data} = json?.result ?? {};
+    if (!Array.isArray(labels) || labels[0] !== 'time' || !Array.isArray(data)) {
+      throw new Error('Netdata 响应格式不完整');
+    }
+    if (data.length && json.view?.update_every && json.view.update_every !== 5) {
+      throw new Error('采样粒度不符');
+    }
+    const rows = data.filter(row => Array.isArray(row) && Number.isFinite(row[0]))
+      .sort((a, b) => a[0] - b[0]);
+    if (data.length && !rows.length) throw new Error('Netdata 缺少采样时间');
+    const {found: foundKeys, hostMap} = discoverKeysFromLabels(labels, json?.nodes);
+    const allKeys = new Set([...foundKeys, ...getTrackedProbeKeys()]);
+    const series = {};
+    const icmpOnlyKeys = [];
+    for (const key of allKeys) {
+      const stem = ',portcheck_' + key + '.port_';
+      const prefix = 'success' + stem;
+      const label = labels.find(v => typeof v === 'string' && v.startsWith(prefix)
+        && /^\d{1,5}_status(?:@[^@]+)?$/.test(v.slice(prefix.length)));
+      const endpoint = label?.slice(prefix.length).match(/^(\d{1,5})_status(@.+)?$/);
+      const field = (dim, chart) => endpoint
+        ? labels.indexOf(dim + stem + endpoint[1] + '_' + chart + (endpoint[2] ?? '')) : -1;
+      const cols = {
+        latency: field('time','connection_latency'), success: field('success','status'),
+        timeout: field('timeout','status'), failed: field('failed','status')
+      };
+      const pingPrefix = 'sent,ping_' + key + '.host_packets_';
+      const sentCol = labels.findIndex(v => typeof v === 'string' && v.startsWith(pingPrefix)
+        && /^[a-zA-Z0-9_]+(?:@[^@]+)?$/.test(v.slice(pingPrefix.length)));
+      const recvCol = sentCol < 0 ? -1 : labels.indexOf('received' + labels[sentCol].slice(4));
+      if (!endpoint && sentCol >= 0) icmpOnlyKeys.push(key);
+      const read = (row, dim) => readCell(row[cols[dim]]);
+      series[key] = rows.map(row => {
+        const status = ['success','timeout','failed'].find(dim => read(row, dim) > .5) ?? null;
+        const value = status === 'success' ? read(row, 'latency') : null;
+        const sent = readCell(row[sentCol]), recv = readCell(row[recvCol]);
+        const hasPkt = Number.isSafeInteger(sent) && Number.isSafeInteger(recv) && sent > 0 && recv <= sent;
+        return {time:row[0] * 1000, value, status, sent:hasPkt ? sent : 0, lost:hasPkt ? sent - recv : 0};
+      });
+    }
+    return {
+      series, discovered: foundKeys, hostMap, icmpOnlyKeys,
+      start: rows.length ? rows[0][0] * 1000 : null,
+      end: rows.length ? rows.at(-1)[0] * 1000 : null
+    };
+  }
+
+  async function query(seconds, signal) {
+    const deadline = new AbortController();
+    const abort = () => deadline.abort();
+    signal.addEventListener('abort', abort, {once:true});
+    if (signal.aborted) abort();
+    const limit = setTimeout(abort, TIMEOUT);
+    try {
+      const params = new URLSearchParams({
+        contexts:'portcheck.status|portcheck.latency|ping.host_packets',
+        after:String(-seconds), points:String(seconds / 5),
+        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+      });
+      const response = await fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const parsed = parseData(await response.json());
+      if (parsed.icmpOnlyKeys?.length) {
+        try {
+          const rp = new URLSearchParams({
+            contexts:'ping.host_rtt', after:String(-seconds), points:String(seconds / 5),
+            group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+          });
+          const rRes = await fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'});
+          if (rRes.ok) {
+            const rJson = await rRes.json();
+            const rLabels = rJson?.result?.labels || [], rData = rJson?.result?.data || [];
+            const rByTime = new Map(rData.filter(r => Array.isArray(r) && Number.isFinite(r[0])).map(r => [r[0] * 1000, r]));
+            for (const key of parsed.icmpOnlyKeys) {
+              const pfx = 'avg,ping_' + key + '.host_rtt_';
+              const col = rLabels.findIndex(l => typeof l === 'string' && l.startsWith(pfx));
+              if (col < 0) continue;
+              for (const pt of parsed.series[key] || []) {
+                const row = rByTime.get(pt.time);
+                const rtt = row ? readCell(row[col]) : null;
+                if (rtt !== null && pt.sent > pt.lost) { pt.status = 'success'; pt.value = rtt; }
+                else if (pt.sent > 0 && pt.lost >= pt.sent) { pt.status = 'timeout'; pt.value = null; }
+              }
+            }
+          }
+        } catch {}
+      }
+      return parsed;
+    } finally {
+      clearTimeout(limit);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+  function summarize(samples, end) {
+    if (!Array.isArray(samples) || end === null) return {probe:null, failure:null, rtt:null};
+    const probes = samples.filter(p => p.status !== null);
+    const successful = samples.filter(p => p.time > end - 60000 && p.value !== null);
+    const lastProbe = probes.at(-1);
+    return {
+      probe: lastProbe && end - lastProbe.time <= 60000 ? lastProbe.status : null,
+      failure: probes.length ? 100 * probes.filter(p => p.status !== 'success').length / probes.length : null,
+      rtt: successful.length ? successful.reduce((sum, p) => sum + p.value, 0) / successful.length : null
+    };
+  }
+
+  function recordHistory(selected, snapshot, replace = false) {
+    const previous = replace ? null : histories.get(selected)?.raw;
+    if (snapshot.end === null) {
+      if (replace) histories.delete(selected);
+      return;
+    }
+    const end = Math.max(snapshot.end, previous?.end ?? 0);
+    const duration = selected * 60000, start = end - duration;
+    const count = RANGES[selected].points, step = duration / count;
+    const raw = {end, series:{}};
+    const series = {}, totals = {};
+    const keys = new Set([...Object.keys(snapshot.series || {}), ...Object.keys(previous?.series || {}), ...getTrackedProbeKeys()]);
+    for (const key of keys) {
+      const samples = new Map();
+      for (const p of (previous?.series[key] ?? [])) {
+        if (p.time > start) samples.set(p.time, p);
+      }
+      for (const p of (snapshot.series[key] ?? [])) {
+        if (p.time <= start) continue;
+        const old = samples.get(p.time);
+        samples.set(p.time, old ? {
+          ...p, status:p.status ?? old.status, value:p.status === null ? old.value : p.value,
+          sent:p.sent || old.sent, lost:p.sent ? p.lost : old.lost
+        } : p);
+      }
+      raw.series[key] = [...samples.values()];
+      const bins = Array.from({length:count}, (_, i) => ({time:start + step * (i + 1), sum:0, count:0}));
+      const total = {probes:0, failures:0, sent:0, lost:0};
+      for (const {time, value, status, sent, lost} of samples.values()) {
+        if (status !== null) { total.probes++; if (status !== 'success') total.failures++; }
+        total.sent += sent; total.lost += lost;
+        if (value === null) continue;
+        const idx = Math.min(count - 1, Math.max(0, Math.ceil((time - start) / step) - 1));
+        bins[idx].sum += value; bins[idx].count++;
+      }
+      series[key] = bins.map(p => ({time:p.time, value:p.count ? p.sum / p.count : null}));
+      totals[key] = total;
+    }
+    histories.set(selected, {start, end, series, totals, raw});
+  }
+
+  function metricLevel(key, value) {
+    if (!Number.isFinite(value)) return '';
+    const {warn, bad} = THRESHOLDS[key];
+    return value >= bad ? 'bad' : value >= warn ? 'warn' : '';
+  }
+
+  function getProbeStatus(key) {
+    const entry = values[key] || {};
+    const current = {};
+    let stale = false;
+    for (const m of TCP_METRICS) {
+      const rec = entry[m] || {};
+      if (rec.stale) stale = true;
+      current[m] = rec.stale ? null : (rec.value ?? null);
+    }
+    const rttState = metricLevel('rtt', current.rtt);
+    const failState = metricLevel('failure', current.failure);
+    const state = !attempted ? 'loading'
+      : rttState === 'bad' || failState === 'bad' ? 'bad'
+      : rttState === 'warn' || failState === 'warn' ? 'warn'
+      : TCP_METRICS.some(m => current[m] === null) ? 'unknown' : 'good';
+    const history = histories.get(range);
+    const totals = history?.totals[key] || {probes:0, failures:0, sent:0, lost:0};
+    return {
+      state, rttState, failState, stale,
+      rtt: entry.rtt?.value ?? null,
+      probe: entry.probe?.value ?? null,
+      recentFailure: entry.failure?.value ?? null,
+      totals
+    };
+  }
+  const NODE_W = 224, NODE_H = 74, COL_GAP = 280, ROW_GAP = 54, PAD_X = 96, PAD_Y = 64;
+  let viewState = {x: 0, y: 0, scale: 1, fitted: false, bounds: {w: 800, h: 420}};
+
+  function groupEdges(edges) {
+    const map = new Map();
+    for (const e of edges) {
+      const pairKey = e.from + '->' + e.to;
+      if (!map.has(pairKey)) map.set(pairKey, {id: pairKey, from: e.from, to: e.to, items: []});
+      map.get(pairKey).items.push(e);
+    }
+    return [...map.values()];
+  }
+
+  function computeLayout(nodes, groupedEdges) {
+    const inMap = new Map(nodes.map(n => [n.id, []]));
+    const outMap = new Map(nodes.map(n => [n.id, []]));
+    for (const g of groupedEdges) {
+      if (inMap.has(g.to) && outMap.has(g.from)) {
+        outMap.get(g.from).push(g.to);
+        inMap.get(g.to).push(g.from);
+      }
+    }
+    const rank = new Map();
+    const visiting = new Set();
+    const hasUsers = nodes.some(n => n.role === 'user');
+    function getRank(id) {
+      if (rank.has(id)) return rank.get(id);
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const parents = inMap.get(id) || [];
+      let r = 0;
+      for (const p of parents) r = Math.max(r, getRank(p) + 1);
+      const node = nodes.find(n => n.id === id);
+      if (node?.role === 'entry' && hasUsers) r = Math.max(r, 1);
+      if (!parents.length && node?.role === 'exit' && nodes.some(n => n.role === 'entry')) r = hasUsers ? 2 : 1;
+      visiting.delete(id);
+      rank.set(id, r);
+      return r;
+    }
+    nodes.forEach(n => getRank(n.id));
+    const maxRank = Math.max(0, ...rank.values());
+    const layers = Array.from({length: maxRank + 1}, () => []);
+    nodes.forEach(n => layers[rank.get(n.id)].push(n));
+    const maxRows = Math.max(1, ...layers.map(l => l.length));
+    const totalH = maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP;
+    const pos = new Map();
+    let minX = 0, minY = 0, maxX = PAD_X * 2 + (maxRank + 1) * NODE_W + maxRank * COL_GAP, maxY = Math.max(totalH + PAD_Y * 2, 340);
+    layers.forEach((col, c) => {
+      const colH = col.length * NODE_H + Math.max(0, col.length - 1) * ROW_GAP;
+      const startY = PAD_Y + (totalH - colH) / 2;
+      const autoX = PAD_X + c * (NODE_W + COL_GAP);
+      col.forEach((node, r) => {
+        const hasCustom = Number.isFinite(node.x) && Number.isFinite(node.y);
+        const x = hasCustom ? node.x : autoX;
+        const y = hasCustom ? node.y : startY + r * (NODE_H + ROW_GAP);
+        pos.set(node.id, {x, y, col: c, row: r});
+        minX = Math.min(minX, x - PAD_X);
+        minY = Math.min(minY, y - PAD_Y);
+        maxX = Math.max(maxX, x + NODE_W + PAD_X);
+        maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+      });
+    });
+    return {pos, minX, minY, width: Math.max(maxX - minX, 640), height: Math.max(maxY - minY, 340)};
+  }
+
+  function buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY = null) {
+    const dy = y2 - y1, dx = x2 - x1;
+    if (bypassY !== null && dx > 20) {
+      const c1x = x1 + dx * 0.28, c2x = x2 - dx * 0.28;
+      const d = `M ${x1} ${y1} C ${c1x.toFixed(1)} ${bypassY.toFixed(1)}, ${c2x.toFixed(1)} ${bypassY.toFixed(1)}, ${x2} ${y2}`;
+      const pointAt = t => {
+        const u = 1 - t;
+        return {
+          x: u*u*u*x1 + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*x2,
+          y: u*u*u*y1 + 3*u*u*t*bypassY + 3*u*t*t*bypassY + t*t*t*y2
+        };
+      };
+      return {d, pointAt};
+    }
+    if (Math.abs(dy) < 2) {
+      return {d:`M ${x1} ${y1} L ${x2} ${y2}`, pointAt:t => ({x:x1 + dx * t, y:y1})};
+    }
+    if (dx <= 20) {
+      const mx = Math.max(x1, x2) + 46, r = Math.min(12, Math.abs(dy) / 2), sy = dy > 0 ? 1 : -1;
+      const d = `M ${x1} ${y1} H ${mx - r} Q ${mx} ${y1} ${mx} ${y1 + sy * r} V ${y2 - sy * r} Q ${mx} ${y2} ${mx - r} ${y2} H ${x2}`;
+      return {d, pointAt:t => ({x:mx, y:y1 + dy * t})};
+    }
+    if (style !== 'ortho') {
+      const c1x = x1 + dx * 0.46, c2x = x2 - dx * 0.46;
+      const d = `M ${x1} ${y1} C ${c1x.toFixed(1)} ${y1}, ${c2x.toFixed(1)} ${y2}, ${x2} ${y2}`;
+      const pointAt = t => {
+        const u = 1 - t;
+        return {
+          x: u*u*u*x1 + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*x2,
+          y: u*u*u*y1 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y2
+        };
+      };
+      return {d, pointAt};
+    }
+    const bendX = x1 + Math.max(26, Math.min(dx - 26, dx * laneRatio));
+    const r = Math.min(14, Math.abs(dy) / 2, Math.abs(bendX - x1) / 2, Math.abs(x2 - bendX) / 2);
+    const sy = dy > 0 ? 1 : -1;
+    const d = `M ${x1} ${y1} H ${bendX - r} Q ${bendX} ${y1} ${bendX} ${y1 + sy * r} V ${y2 - sy * r} Q ${bendX} ${y2} ${bendX + r} ${y2} H ${x2}`;
+    const pointAt = t => {
+      const px = x1 + dx * t;
+      if (px <= bendX - 2) return {x:px, y:y1};
+      if (px >= bendX + 2) return {x:px, y:y2};
+      return {x:bendX, y:(y1 + y2) / 2};
+    };
+    return {d, pointAt};
+  }
+
+  function placePillsOnCurves(edgeModels) {
+    const samples = edgeModels.map(em => Array.from({length:19}, (_, k) => em.geom.pointAt((k + 1) / 20)));
+    const placed = [];
+    const candidates = [0.5, 0.36, 0.64, 0.28, 0.72, 0.22, 0.78, 0.42, 0.58];
+    edgeModels.forEach((em, idx) => {
+      let best = {score:-Infinity, pt:em.geom.pointAt(0.5)};
+      for (const t of candidates) {
+        const pt = em.geom.pointAt(t);
+        let minOtherLine = 999;
+        for (let j = 0; j < samples.length; j++) {
+          if (j === idx) continue;
+          for (const sp of samples[j]) {
+            const dist = Math.hypot(pt.x - sp.x, pt.y - sp.y);
+            if (dist < minOtherLine) minOtherLine = dist;
+          }
+        }
+        let pillPenalty = 0;
+        for (const p of placed) {
+          const dx = Math.abs(pt.x - p.x), dy = Math.abs(pt.y - p.y);
+          if (dx < 92 && dy < 32) pillPenalty += 500 - (dx + dy * 2);
+        }
+        const score = Math.min(minOtherLine, 48) * 3 - pillPenalty - Math.abs(t - 0.5) * 26;
+        if (score > best.score) best = {score, pt};
+      }
+      em.geom.lx = best.pt.x; em.geom.ly = best.pt.y;
+      placed.push(best.pt);
+    });
+  }
+  const STATE_RANK = {bad:4, warn:3, good:2, unknown:1, loading:0};
+  const STATE_COLORS = {good:'#4ade9f', warn:'#fbbf24', bad:'#fb7185', unknown:'#64748b', loading:'#64748b'};
+
+  function edgeGroupMetrics(group) {
+    const probes = group.items.filter(e => e.probeKey);
+    if (!probes.length) return {state:'good', rttText:'静态连线', count:group.items.length, rtt:null, stale:false};
+    let worst = 'loading', sumRtt = 0, rttCnt = 0, anyStale = false;
+    for (const e of probes) {
+      const s = getProbeStatus(e.probeKey);
+      if (STATE_RANK[s.state] > STATE_RANK[worst]) worst = s.state;
+      if (Number.isFinite(s.rtt)) { sumRtt += s.rtt; rttCnt++; }
+      if (s.stale) anyStale = true;
+    }
+    const avg = rttCnt ? sumRtt / rttCnt : null;
+    const rttText = avg === null ? (worst === 'loading' ? '读取中' : '— ms') : (avg >= 100 ? Math.round(avg) : num(avg, avg < 10 ? 1 : 0)) + ' ms';
+    return {state: worst, rttText, count: group.items.length, rtt: avg, stale: anyStale};
+  }
+
+  function nodeAggregateState(nodeId, edges) {
+    const linked = edges.filter(e => (e.from === nodeId || e.to === nodeId) && e.probeKey);
+    if (!linked.length) return attempted ? 'good' : 'loading';
+    let worst = 'loading';
+    for (const e of linked) {
+      const st = getProbeStatus(e.probeKey).state;
+      if (STATE_RANK[st] > STATE_RANK[worst]) worst = st;
+    }
+    return worst;
+  }
+
+  function renderTopology() {
+    const svg = byId('topo-svg');
+    const {nodes, edges} = getFilteredGraph();
+    const groups = groupEdges(edges);
+    const layout = computeLayout(nodes, groups);
+    byId('topo-count').textContent = `节点 ${nodes.length} · 探测链路 ${edges.length}${activeFilter ? '（已筛选）' : ''}`;
+
+    // Port offsets for multi-branch clarity
+    const outGroups = new Map(), inGroups = new Map();
+    groups.forEach(g => {
+      if (!outGroups.has(g.from)) outGroups.set(g.from, []);
+      if (!inGroups.has(g.to)) inGroups.set(g.to, []);
+      outGroups.get(g.from).push(g);
+      inGroups.get(g.to).push(g);
+    });
+    const sortByOtherY = (list, key) => list.sort((a, b) => (layout.pos.get(a[key])?.y ?? 0) - (layout.pos.get(b[key])?.y ?? 0));
+    outGroups.forEach(list => sortByOtherY(list, 'to'));
+    inGroups.forEach(list => sortByOtherY(list, 'from'));
+
+    const portY = (list, g, baseY) => {
+      const n = list.length;
+      if (n <= 1) return baseY;
+      const idx = list.indexOf(g);
+      const spread = Math.min(34, (n - 1) * 14);
+      return baseY - spread / 2 + (spread * idx) / (n - 1);
+    };
+
+    const defs = `<defs>
+      <linearGradient id="nodeBg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#111c2c" stop-opacity="0.96"/>
+        <stop offset="100%" stop-color="#0a111c" stop-opacity="0.98"/>
+      </linearGradient>
+      <filter id="nodeGlow" x="-20%" y="-25%" width="140%" height="170%">
+        <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#38bdf8" flood-opacity="0.16"/>
+      </filter>
+      <filter id="nodeGlowHover" x="-22%" y="-28%" width="144%" height="175%">
+        <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#5bb4f8" flood-opacity="0.34"/>
+      </filter>
+      <marker id="arr-def" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5b708f"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24"/>
+      </marker>
+      <marker id="arr-bad" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fb7185"/>
+      </marker>
+      <marker id="arr-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e85d9e"/>
+      </marker>
+    </defs>`;
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const style = config.settings.edgeStyle || 'curve';
+    const showRouteTag = Boolean(config.settings.showRouteTag);
+    let topBypassIdx = 0, botBypassIdx = 0;
+    let minArcY = layout.minY || 0, maxArcY = (layout.minY || 0) + layout.height;
+    const edgeModels = groups.map((g, idx) => {
+      const p1 = layout.pos.get(g.from), p2 = layout.pos.get(g.to);
+      if (!p1 || !p2) return null;
+      const y1 = portY(outGroups.get(g.from), g, p1.y + NODE_H / 2);
+      const y2 = portY(inGroups.get(g.to), g, p2.y + NODE_H / 2);
+      const x1 = p1.x + NODE_W, x2 = p2.x - 4;
+      let bypassY = null;
+      if (p2.col - p1.col > 1) {
+        const midNodes = nodes.map(n => layout.pos.get(n.id)).filter(p => p && p.col > p1.col && p.col < p2.col);
+        const bandTop = Math.min(y1, y2) - 24, bandBot = Math.max(y1, y2) + 24;
+        const blocks = midNodes.filter(p => p.y + NODE_H >= bandTop && p.y <= bandBot);
+        if (blocks.length) {
+          const obsTop = Math.min(...midNodes.map(p => p.y));
+          const obsBot = Math.max(...midNodes.map(p => p.y + NODE_H));
+          const midY = (y1 + y2) / 2;
+          if (Math.abs(midY - obsTop) <= Math.abs(midY - obsBot)) {
+            bypassY = obsTop - 52 - (topBypassIdx++) * 26;
+            minArcY = Math.min(minArcY, bypassY - 20);
+          } else {
+            bypassY = obsBot + 52 + (botBypassIdx++) * 26;
+            maxArcY = Math.max(maxArcY, bypassY + 20);
+          }
+        }
+      }
+      const laneRatio = groups.length > 1 ? 0.28 + (0.44 * (idx % Math.min(groups.length, 5))) / Math.max(1, Math.min(groups.length, 5) - 1) : 0.5;
+      const geom = buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY);
+      const m = edgeGroupMetrics(g);
+      return {g, geom, m};
+    }).filter(Boolean);
+    viewState.bounds = {minX: layout.minX || 0, minY: minArcY, w: layout.width, h: maxArcY - minArcY};
+    placePillsOnCurves(edgeModels);
+
+    const entriesWithUsers = new Set(groups.filter(g => nodeMap.get(g.from)?.role === 'user').map(g => g.to));
+    let entryMarkup = '', edgePathMarkup = '', edgePillMarkup = '', nodeMarkup = '';
+    for (const node of nodes) {
+      const p = layout.pos.get(node.id);
+      if (!p) continue;
+      if (node.role === 'entry' && !entriesWithUsers.has(node.id)) {
+        const cy = p.y + NODE_H / 2;
+        entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
+      }
+      const st = nodeAggregateState(node.id, edges);
+      const dotColor = STATE_COLORS[st] || '#64748b';
+      const isActive = activeSelection?.type === 'node' && activeSelection.id === node.id;
+      const isUser = node.role === 'user';
+      const flag = (FLAGS[node.flag] || FLAGS.OTHER).svg;
+      const subText = node.subtitle || ROLE_LABELS[node.role] || '';
+      const hostName = matchNodeHostName(node);
+      const hostTraffic = hostName ? trafficState.byHost.get(hostName) : null;
+      const trafficPill = hostTraffic && !isUser
+        ? `<g transform="translate(${NODE_W - 14},${NODE_H - 12})"><text class="node-traffic-badge" text-anchor="end">⇄ ${esc(formatRate(hostTraffic.totalKbps))}</text></g>`
+        : '';
+      const ringMarkup = (st === 'good' || st === 'warn' || st === 'bad')
+        ? `<circle class="status-ring" cx="${NODE_W - 20}" cy="${hostTraffic && !isUser ? 26 : NODE_H / 2}" r="4.8" fill="none" stroke="${dotColor}" stroke-width="1.3"/>`
+        : '';
+      const dotY = hostTraffic && !isUser ? 26 : NODE_H / 2;
+      const iconBox = isUser
+        ? `<rect x="14" y="18" width="38" height="38" rx="10" fill="rgba(122,33,76,0.34)" stroke="rgba(232,93,158,0.42)" stroke-width="1"/>
+        <g transform="translate(23,27)" fill="none" stroke="#f472b6" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="10" cy="6.2" r="3.4"/><path d="M3.5 17.2c.6-3.4 3.2-5.2 6.5-5.2s5.9 1.8 6.5 5.2"/>
+        </g>`
+        : `<rect x="14" y="18" width="38" height="38" rx="10" fill="rgba(26,56,92,0.44)" stroke="rgba(91,180,248,0.3)" stroke-width="1"/>
+        <g transform="translate(23,27)" fill="none" stroke="#5bb4f8" stroke-width="1.5" stroke-linecap="round">
+          <rect x="1.5" y="2" width="17" height="6" rx="1.8"/><rect x="1.5" y="11" width="17" height="6" rx="1.8"/>
+          <circle cx="5.2" cy="5" r=".9" fill="#5bb4f8"/><circle cx="5.2" cy="14" r=".9" fill="#5bb4f8"/>
+        </g>`;
+      nodeMarkup += `<g class="node-g${isActive ? ' active' : ''}" data-node-id="${esc(node.id)}" data-role="${esc(node.role)}" data-state="${st}" transform="translate(${p.x},${p.y})">
+        <rect class="node-box" width="${NODE_W}" height="${NODE_H}" rx="14" filter="url(#nodeGlow)"/>
+        ${iconBox}
+        <text x="64" y="32" fill="#f1f5f9" font-size="14.5" font-weight="640" letter-spacing="-0.01em">${esc(node.name.slice(0, 14))}</text>
+        <g transform="translate(64,43)">${flag}</g>
+        <text x="88" y="53" fill="#8ea4bf" font-size="11.5">${esc(subText.slice(0, hostTraffic && !isUser ? 10 : 15))}</text>
+        ${ringMarkup}
+        <circle cx="${NODE_W - 20}" cy="${dotY}" r="4.8" fill="${dotColor}" style="filter:drop-shadow(0 0 6px ${dotColor})"/>
+        ${trafficPill}
+        ${canvasEditMode ? `<circle class="port-handle" data-port-from="${esc(node.id)}" cx="${NODE_W}" cy="${NODE_H / 2}" r="6.5"><title>拖拽此圆点连接到其他节点</title></circle>` : ''}
+      </g>`;
+    }
+
+    let flowMarkup = '';
+    for (const {g, geom, m} of edgeModels) {
+      const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
+      const isUserEdge = nodeMap.get(g.from)?.role === 'user';
+      const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
+      const labelColor = m.stale ? '#6f849e' : m.state === 'bad' ? '#fda4af' : m.state === 'warn' ? '#fcd34d' : m.state === 'good' ? '#6ee7b7' : '#9eb1c7';
+      const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
+      const boundTrafficKey = !isUserEdge ? g.items.map(e => e.trafficKey).find(Boolean) : null;
+      const edgeTraffic = boundTrafficKey ? trafficState.live.get(boundTrafficKey) : null;
+      const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
+      const fromName = nodeMap.get(g.from)?.name || g.from;
+      const toName = nodeMap.get(g.to)?.name || g.to;
+      const routePrefix = showRouteTag ? `${toName.slice(0, 8)} · ` : '';
+      const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
+      const pillW = Math.max(60, fullText.length * 7.9 + 22);
+      const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
+      const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
+      edgePathMarkup += `<g class="edge-g${isUserEdge ? ' edge-user' : ''}${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-rtt="${rttAttr}" data-route="${esc(routeTitle)}" data-state="${m.state}">
+        <path class="edge-hit" d="${geom.d}"/>
+        <path class="edge-casing" d="${geom.d}"/>
+        <path class="edge-path" d="${geom.d}" marker-end="url(#${arr})"/>
+      </g>`;
+      if (!isUserEdge && (m.state === 'good' || m.state === 'warn')) {
+        const hostName = matchNodeHostName(nodeMap.get(g.from));
+        const kbps = edgeTraffic?.totalKbps ?? (hostName ? (trafficState.byHost.get(hostName)?.totalKbps || 0) : 0);
+        const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
+        const dotCol = m.state === 'warn' ? '#fbbf24' : '#5eead4';
+        flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"><circle class="flow-dot" r="2.6" fill="${dotCol}" style="color:${dotCol}"><animateMotion dur="${dur}" repeatCount="indefinite" path="${geom.d}"/></circle></g>`;
+      }
+      edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
+        <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
+        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="#9eb1c7" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="#7c93b0" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}${trafficSuffix ? `<tspan fill="#7dd3fc" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan>` : ''}</text>
+      </g>`;
+    }
+
+    svg.innerHTML = `${defs}<g id="topo-viewport" transform="translate(${viewState.x},${viewState.y}) scale(${viewState.scale})">${entryMarkup}<g class="layer-paths">${edgePathMarkup}</g><g class="layer-flows">${flowMarkup}</g><g class="layer-pills">${edgePillMarkup}</g><g class="layer-nodes">${nodeMarkup}</g><path id="temp-wire" class="temp-wire" d=""/></g>`;
+    lastHoverKey = ''; svg.classList.remove('has-hover');
+    if (!viewState.fitted) fitView();
+    else applyViewport();
+  }
+  function applyViewport() {
+    const vp = byId('topo-viewport');
+    if (vp) vp.setAttribute('transform', `translate(${viewState.x.toFixed(1)},${viewState.y.toFixed(1)}) scale(${viewState.scale.toFixed(3)})`);
+    byId('zoom-label').textContent = Math.round(viewState.scale * 100) + '%';
+  }
+
+  function fitView() {
+    const stage = byId('topo-stage');
+    const sw = stage.clientWidth || 900, sh = stage.clientHeight || 460;
+    const {w, h, minX = 0, minY = 0} = viewState.bounds;
+    const scale = Math.min(1.18, Math.max(0.4, Math.min((sw - 40) / w, (sh - 56) / h)));
+    viewState.scale = scale;
+    viewState.x = (sw - w * scale) / 2 - minX * scale;
+    viewState.y = (sh - h * scale) / 2 - minY * scale;
+    viewState.fitted = true;
+    applyViewport();
+  }
+
+  function zoomBy(factor, cx, cy) {
+    const stage = byId('topo-stage');
+    const rect = stage.getBoundingClientRect();
+    const ox = cx ?? rect.width / 2, oy = cy ?? rect.height / 2;
+    const next = Math.min(2.2, Math.max(0.35, viewState.scale * factor));
+    const k = next / viewState.scale;
+    viewState.x = ox - (ox - viewState.x) * k;
+    viewState.y = oy - (oy - viewState.y) * k;
+    viewState.scale = next;
+    applyViewport();
+  }
+
+  function renderMiniGrid() {
+    const section = byId('list-section');
+    section.hidden = !config.settings.showList;
+    const grid = byId('mini-grid');
+    const full = getActiveGraph();
+    const {nodes, edges} = getFilteredGraph();
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const counts = {good:0, warn:0, bad:0, unknown:0};
+    for (const e of full.edges) {
+      if (!attempted || !e.probeKey) continue;
+      const s = getProbeStatus(e.probeKey).state;
+      if (counts[s] !== undefined) counts[s]++;
+    }
+    let html = '';
+    for (const e of edges) {
+      const from = nodeMap.get(e.from), to = nodeMap.get(e.to);
+      if (!from || !to) continue;
+      const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+      const pairId = e.from + '->' + e.to;
+      const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
+      const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
+      const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+      html += `<button type="button" class="mini-card" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
+        <div class="mini-card-top">
+          <span class="mini-route">${flagSvgHtml(from.flag, 15, 10)} ${esc(from.name)} <span class="arr">→</span> ${flagSvgHtml(to.flag, 15, 10)} ${esc(to.name)}</span>
+          <span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span>
+        </div>
+        <dl class="mini-metrics">
+          <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
+          <div><dt>TCP 失败率</dt><dd>${failStr}</dd></div>
+          <div><dt>ICMP 丢包率</dt><dd>${lossStr}</dd></div>
+        </dl>
+      </button>`;
+    }
+    grid.innerHTML = html || '<div class="notice">当前没有活跃探测链路，点击右上角「编辑拓扑」可新增节点与连线。</div>';
+    for (const k of Object.keys(counts)) byId('count-' + k).textContent = attempted ? counts[k] : '—';
+    const history = histories.get(range);
+    byId('range-note').textContent = '统计与走势：近 ' + RANGES[range].label + (history ? ' · 截至 ' + chartTime.format(history.end) : '');
+  }
+
+  function renderAll(refit = false) {
+    if (refit) viewState.fitted = false;
+    renderFilterBar();
+    renderTopology();
+    renderMiniGrid();
+    if (activeSelection) renderDetailDrawer();
+  }
+  let detailChartState = {hover: null, geometry: null, key: null};
+
+  function closeDrawers() {
+    activeSelection = null;
+    byId('detail-drawer').classList.remove('open');
+    byId('detail-drawer').setAttribute('aria-hidden', 'true');
+    byId('editor-drawer').classList.remove('open');
+    byId('editor-drawer').setAttribute('aria-hidden', 'true');
+    byId('backdrop').classList.remove('open');
+    renderTopology();
+  }
+
+  function openEdgeDetail(pairId, preferredProbeKey) {
+    byId('editor-drawer').classList.remove('open');
+    activeSelection = {type:'edge', id:pairId, probeKey:preferredProbeKey || null};
+    detailChartState.hover = null;
+    byId('detail-drawer').classList.add('open');
+    byId('detail-drawer').setAttribute('aria-hidden', 'false');
+    byId('backdrop').classList.add('open');
+    renderTopology();
+    renderDetailDrawer();
+  }
+
+  function openNodeDetail(nodeId) {
+    byId('editor-drawer').classList.remove('open');
+    activeSelection = {type:'node', id:nodeId};
+    byId('detail-drawer').classList.add('open');
+    byId('detail-drawer').setAttribute('aria-hidden', 'false');
+    byId('backdrop').classList.add('open');
+    renderTopology();
+    renderDetailDrawer();
+  }
+
+  function renderDetailDrawer() {
+    if (!activeSelection) return;
+    const {nodes, edges} = getActiveGraph();
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const body = byId('detail-body');
+    const prevScroll = body.scrollTop;
+    if (activeSelection.type === 'node') {
+      const node = nodeMap.get(activeSelection.id);
+      if (!node) return closeDrawers();
+      byId('detail-title').innerHTML = `${flagSvgHtml(node.flag, 20, 13)} ${esc(node.name)}`;
+      byId('detail-sub').textContent = `${ROLE_LABELS[node.role] || '节点'}${node.subtitle ? ' · ' + node.subtitle : ''}${node.auto ? ' · 自动发现' : ''}`;
+      const incoming = edges.filter(e => e.to === node.id);
+      const outgoing = edges.filter(e => e.from === node.id);
+      const renderRows = (list, label) => {
+        if (!list.length) return '';
+        return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">${label} (${list.length})</div><div class="ed-list">` +
+          list.map(e => {
+            const peer = nodeMap.get(e.from === node.id ? e.to : e.from);
+            const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+            const pairId = e.from + '->' + e.to;
+            const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
+            return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="${esc(e.probeKey || '')}">
+              <div><div class="ed-item-title">${e.from === node.id ? '→' : '←'} ${peer ? flagSvgHtml(peer.flag, 15, 10) + ' ' + esc(peer.name) : '?'}</div>
+              <div class="ed-item-sub">探测键: ${esc(e.probeKey || '无')} · ${esc(e.ipMask || '—')}</div></div>
+              <div style="text-align:right"><div style="font:640 .98rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${st.state}">${rtt}</div>
+              <div class="ed-item-sub">${STATE_LABELS[st.state] || '未知'}</div></div>
+            </button>`;
+          }).join('') + '</div></div>';
+      };
+      const hName = matchNodeHostName(node);
+      const hTr = hName ? trafficState.byHost.get(hName) : null;
+      const trafficSection = hTr ? `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">实时隧道流量 · ${esc(hName)}（合计 ${esc(formatRate(hTr.totalKbps))}）</div><div class="ed-list">` +
+        hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('') + '</div></div>' : '';
+      body.innerHTML = trafficSection + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
+        (!incoming.length && !outgoing.length && !trafficSection ? '<div class="notice">此节点暂无连接的探测链路，可点击右上角「编辑」添加连线。</div>' : '');
+      return;
+    }
+
+    const groupEdgesList = edges.filter(e => (e.from + '->' + e.to) === activeSelection.id);
+    if (!groupEdgesList.length) return closeDrawers();
+    const currentEdge = groupEdgesList.find(e => e.probeKey === activeSelection.probeKey) || groupEdgesList[0];
+    activeSelection.probeKey = currentEdge.probeKey || null;
+    const from = nodeMap.get(currentEdge.from), to = nodeMap.get(currentEdge.to);
+    byId('detail-title').innerHTML = `${from ? flagSvgHtml(from.flag, 18, 12) + ' ' + esc(from.name) : '?'} → ${to ? flagSvgHtml(to.flag, 18, 12) + ' ' + esc(to.name) : '?'}`;
+    byId('detail-sub').textContent = `探测键: ${currentEdge.probeKey || '无 (静态连线)'} · IP: ${currentEdge.ipMask || '—'}`;
+    const probeTabs = groupEdgesList.length > 1
+      ? `<div class="probe-tabs">${groupEdgesList.map(e => `<button type="button" data-select-probe="${esc(e.probeKey || '')}" aria-pressed="${e.probeKey === currentEdge.probeKey}">${esc(e.probeKey || '静态')}</button>`).join('')}</div>`
+      : '';
+    if (!currentEdge.probeKey) {
+      body.innerHTML = probeTabs + '<div class="notice">此连线为纯拓扑连线，未绑定 Netdata 探测键。点击右上角「编辑」可绑定探测。</div>';
+      return;
+    }
+    const st = getProbeStatus(currentEdge.probeKey);
+    const unavailable = historyPhase === 'loading' ? '正在统计' : historyPhase === 'error' && !histories.get(range) ? '统计暂不可用' : '暂无有效采样';
+    const failPct = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
+    const lossPct = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+    const failDesc = st.totals.probes ? `失败 ${st.totals.failures} / ${st.totals.probes} 次` : unavailable;
+    const lossDesc = st.totals.sent ? `未回 ${st.totals.lost} / ${st.totals.sent} 包` : unavailable;
+    const probeText = PROBE_LABELS[st.probe] || '—';
+    body.innerHTML = `${probeTabs}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span class="badge" data-state="${st.state}"><span class="dot"></span>当前状态：${STATE_LABELS[st.state] || '未知'}</span>
+        <span class="meta-line">${st.stale ? '旧数据（等待重连）' : '实时采样 · 5 秒粒度'}</span>
+      </div>
+      <dl class="kpi-grid">
+        <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>近 60 秒成功建连平均</small></div>
+        <div class="kpi-box"><dt>最近探测结果</dt><dd data-state="${st.probe === 'timeout' || st.probe === 'failed' ? 'warn' : 'good'}" style="color:var(--tone,var(--fg))">${probeText}</dd><small>近 5 分钟失败率 ${Number.isFinite(st.recentFailure) ? num(st.recentFailure, 2) + '%' : '—'}</small></div>
+        <div class="kpi-box"><dt>TCP 连接失败率 (${RANGES[range].label})</dt><dd>${failPct}</dd><small>${failDesc}</small></div>
+        <div class="kpi-box"><dt>ICMP 丢包率 (${RANGES[range].label})</dt><dd>${lossPct}</dd><small>${lossDesc}</small></div>
+      </dl>
+      <div class="chart-card">
+        <div class="chart-card-head">
+          <span style="font-size:.84rem;font-weight:600">TCP 建连延迟走势 · ${RANGES[range].label}</span>
+          <span class="meta-line" id="detail-chart-note"></span>
+        </div>
+        <div class="plot" id="detail-plot" tabindex="0">
+          <canvas id="detail-canvas"></canvas>
+          <p class="plot-msg" id="detail-plot-msg">正在读取延迟走势…</p>
+          <div class="tooltip" id="detail-tooltip" hidden></div>
+        </div>
+        <div class="chart-stats">
+          <div>均值<b id="stat-mean">—</b></div>
+          <div>最低<b id="stat-min">—</b></div>
+          <div>P95<b id="stat-p95">—</b></div>
+          <div>峰值<b id="stat-peak">—</b></div>
+        </div>
+      </div>` + (() => {
+        if (from?.role === 'user' || !currentEdge.trafficKey) return '';
+        const tr = trafficState.live.get(currentEdge.trafficKey);
+        if (!tr) return '';
+        return `<div class="chart-card">
+          <div class="chart-card-head">
+            <span style="font-size:.84rem;font-weight:600">隧道实时流量 · ${esc(tr.tunnel)}</span>
+            <span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(tr.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(tr.outKbps))}</span></span>
+          </div>
+          <div class="plot"><canvas id="traffic-canvas" style="height:126px"></canvas></div>
+        </div>`;
+      })();
+    detailChartState.key = currentEdge.probeKey;
+    bindDetailChartEvents();
+    drawDetailChart();
+    if (from?.role !== 'user' && currentEdge.trafficKey) {
+      if (trafficState.range !== range || !trafficState.history.has(currentEdge.trafficKey)) {
+        void fetchTrafficHistory(range).then(() => drawTrafficChart(currentEdge.trafficKey));
+      }
+      drawTrafficChart(currentEdge.trafficKey);
+    }
+    body.scrollTop = prevScroll;
+  }
+  function drawDetailChart() {
+    const canvas = byId('detail-canvas'), plot = byId('detail-plot'), msg = byId('detail-plot-msg'), tip = byId('detail-tooltip');
+    if (!canvas || !plot) return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
+    ctx.setTransform(cw / w, 0, 0, ch / h, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const history = histories.get(range);
+    const data = history?.series[detailChartState.key] ?? [];
+    const valid = data.filter(p => Number.isFinite(p.value));
+    const ready = valid.length > 0;
+    plot.dataset.ready = ready;
+    msg.hidden = ready;
+    if (!ready) msg.textContent = historyPhase === 'loading' ? '正在读取延迟走势…' : historyPhase === 'error' ? '走势暂不可用' : '所选区间没有成功建连样本';
+    const sorted = valid.map(p => p.value).sort((a, b) => a - b);
+    const mean = ready ? sorted.reduce((s, v) => s + v, 0) / sorted.length : null;
+    const minV = ready ? sorted[0] : null;
+    const peak = ready ? sorted.at(-1) : null;
+    const p95 = ready ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : null;
+    byId('stat-mean').textContent = ready ? num(mean, 1) + ' ms' : '—';
+    byId('stat-min').textContent = ready ? num(minV, 1) + ' ms' : '—';
+    byId('stat-p95').textContent = ready ? num(p95, 1) + ' ms' : '—';
+    byId('stat-peak').textContent = ready ? num(peak, 1) + ' ms' : '—';
+    tip.hidden = true;
+    detailChartState.geometry = null;
+
+    const left = 40, right = w - 8, top = 14, bottom = h - 24;
+    const rough = Math.max(3, (peak ?? 0) * 1.08 / 3);
+    const mag = 10 ** Math.floor(Math.log10(rough));
+    const step = ([1,2,2.5,5,10].find(n => n * mag >= rough) ?? 10) * mag;
+    const maxY = step * 3;
+    const end = history?.end ?? Date.now(), start = end - range * 60000;
+    const x = t => left + (right - left) * (t - start) / (end - start);
+    const y = v => bottom - (bottom - top) * v / maxY;
+
+    ctx.font = '11px ui-monospace, Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 3; i++) {
+      const py = y(i * step);
+      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
+      if (ready) { ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(String(i * step), left - 7, py); }
+    }
+    if (!ready) return;
+    ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'left'; ctx.fillText('ms', 2, top);
+    for (let i = 0; i <= 2; i++) {
+      const t = start + (end - start) * i / 2;
+      ctx.textAlign = ['left','center','right'][i];
+      ctx.fillText(clock.format(t), x(t), h - 8);
+    }
+    const segs = []; let seg = [];
+    for (const p of data) {
+      if (!Number.isFinite(p.value) || (seg.length && p.time - seg.at(-1).time > range * 90000 / RANGES[range].points)) {
+        if (seg.length) segs.push(seg); seg = [];
+      }
+      if (Number.isFinite(p.value)) seg.push(p);
+    }
+    if (seg.length) segs.push(seg);
+    const grad = ctx.createLinearGradient(0, top, 0, bottom);
+    grad.addColorStop(0, 'rgba(74, 222, 159, 0.24)'); grad.addColorStop(1, 'rgba(74, 222, 159, 0.01)');
+    for (const grp of segs) {
+      if (grp.length === 1) {
+        ctx.beginPath(); ctx.arc(x(grp[0].time), y(grp[0].value), 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#4ade9f'; ctx.fill(); continue;
+      }
+      ctx.beginPath();
+      grp.forEach((p, i) => i ? ctx.lineTo(x(p.time), y(p.value)) : ctx.moveTo(x(p.time), y(p.value)));
+      ctx.strokeStyle = '#4ade9f'; ctx.lineWidth = 1.9; ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.lineTo(x(grp.at(-1).time), bottom); ctx.lineTo(x(grp[0].time), bottom); ctx.closePath();
+      ctx.fillStyle = grad; ctx.fill();
+    }
+    detailChartState.geometry = {data, x};
+    if (detailChartState.hover === null) return;
+    const idx = Math.min(data.length - 1, Math.max(0, detailChartState.hover)), pt = data[idx], px = x(pt.time);
+    ctx.strokeStyle = 'rgba(158,177,199,0.55)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
+    if (Number.isFinite(pt.value)) {
+      ctx.beginPath(); ctx.arc(px, y(pt.value), 3.6, 0, Math.PI * 2); ctx.fillStyle = '#86efac'; ctx.fill();
+    }
+    tip.textContent = chartTime.format(pt.time) + ' · ' + (Number.isFinite(pt.value) ? num(pt.value, 1) + ' ms' : '无成功样本');
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(w - tw, px + 10 + tw <= w ? px + 10 : px - tw - 10)) + 'px';
+  }
+
+  function drawTrafficChart(trafficKey) {
+    const canvas = byId('traffic-canvas');
+    if (!canvas) return;
+    const item = trafficState.history.get(trafficKey);
+    const pts = item?.series || [];
+    const ctx = canvas.getContext('2d');
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!pts.length) {
+      ctx.fillStyle = '#6f849e'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('正在读取流量走势…', w / 2, h / 2); return;
+    }
+    const maxV = Math.max(10, ...pts.map(p => Math.max(p.inV, p.outV))) * 1.15;
+    const left = 66, right = w - 8, top = 12, bottom = h - 20;
+    const x = i => left + (right - left) * i / Math.max(1, pts.length - 1);
+    const y = v => bottom - (bottom - top) * v / maxV;
+    ctx.font = '10.5px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 2; i++) {
+      const val = maxV * i / 2, py = y(val);
+      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
+      ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(formatRate(val), left - 6, py);
+    }
+    const trace = (getV, color) => {
+      ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(x(i), y(getV(p))) : ctx.moveTo(x(i), y(getV(p))));
+      ctx.strokeStyle = color; ctx.lineWidth = 1.7; ctx.lineJoin = 'round'; ctx.stroke();
+    };
+    trace(p => p.inV, '#6ee7b7');
+    trace(p => p.outV, '#7dd3fc');
+  }
+
+  function bindDetailChartEvents() {
+    const plot = byId('detail-plot'), canvas = byId('detail-canvas');
+    if (!plot || !canvas) return;
+    const pick = ev => {
+      const g = detailChartState.geometry; if (!g) return;
+      const mx = ev.clientX - canvas.getBoundingClientRect().left;
+      detailChartState.hover = g.data.reduce((best, p, i) =>
+        Math.abs(g.x(p.time) - mx) < Math.abs(g.x(g.data[best].time) - mx) ? i : best, 0);
+      drawDetailChart();
+    };
+    const clear = () => { if (detailChartState.hover !== null) { detailChartState.hover = null; drawDetailChart(); } };
+    plot.onpointermove = ev => { if (ev.pointerType === 'mouse') pick(ev); };
+    plot.onpointerleave = ev => { if (ev.pointerType === 'mouse') clear(); };
+    plot.onclick = pick;
+    plot.onblur = clear;
+  }
+  const probeMgr = {
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
+    status: 'idle', msg: '', agents: [], probes: [], confirmDel: null
+  };
+
+  function maskHost(host) {
+    const s = String(host || '').trim();
+    const m = s.match(/^(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}$/);
+    return m ? `${m[1]}.*.*.*` : s.slice(0, 24);
+  }
+
+  async function connectProbeMgr(tokenOverride) {
+    if (tokenOverride !== undefined) probeMgr.token = tokenOverride.trim();
+    if (standalone) {
+      probeMgr.status = 'unavailable';
+      probeMgr.msg = '本地 file:// 预览无法连接服务端接口，部署上线后即可使用。';
+      return renderEditor();
+    }
+    probeMgr.status = 'loading'; probeMgr.msg = '正在连接 /api/probes…'; renderEditor();
+    try {
+      const headers = probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {};
+      const res = await fetch('/api/probes', {headers, cache:'no-store'});
+      if (res.status === 401 || res.status === 403) {
+        probeMgr.status = 'auth_error'; probeMgr.msg = '管理口令无效或未授权，请检查后重试。';
+      } else if (!res.ok) {
+        probeMgr.status = 'unavailable'; probeMgr.msg = `后端探针接口尚未启用 (HTTP ${res.status})，请先参考 backend/ 文档部署 /api/probes。`;
+      } else {
+        const data = await res.json();
+        probeMgr.status = 'ready';
+        probeMgr.agents = Array.isArray(data.agents) ? data.agents : [];
+        probeMgr.probes = Array.isArray(data.probes) ? data.probes : [];
+        probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
+        if (probeMgr.token) sessionStorage.setItem(TOKEN_KEY, probeMgr.token);
+      }
+    } catch {
+      probeMgr.status = 'unavailable'; probeMgr.msg = '无法连接 /api/probes 接口，请确认服务端已部署。';
+    }
+    renderEditor();
+  }
+
+  async function createBackendProbe(payload, uiMeta) {
+    probeMgr.msg = '正在下发探测配置并重载 Netdata…'; renderEditor();
+    try {
+      const res = await fetch('/api/probes', {
+        method:'POST',
+        headers:{'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+        body:JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      const p = data.probe || payload;
+      const entryNode = config.nodes.find(n => n.id === p.agent) || config.nodes.find(n => n.role === 'entry');
+      const agentId = entryNode ? entryNode.id : ('ag-' + p.agent);
+      if (!config.nodes.some(n => n.id === agentId)) {
+        const ag = probeMgr.agents.find(a => a.id === p.agent);
+        config.nodes.push({id:agentId, name:ag?.name || p.agent, flag:'CN', role:'entry', subtitle:'入口'});
+      }
+      let peerNode = config.nodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
+      if (!peerNode) {
+        peerNode = {id:'n-' + Date.now().toString(36), name:uiMeta.name, flag:uiMeta.flag, role:uiMeta.role, subtitle:`${ROLE_LABELS[uiMeta.role]} · ${maskHost(p.host)}`};
+        if (uiMeta.role === 'user') config.nodes.unshift(peerNode);
+        else config.nodes.push(peerNode);
+      }
+      const isUser = uiMeta.role === 'user';
+      config.edges.push({
+        id:'e-' + Date.now().toString(36),
+        from: isUser ? peerNode.id : agentId,
+        to: isUser ? agentId : peerNode.id,
+        probeKey:p.key, ipMask:maskHost(p.host)
+      });
+      discoveredKeys.add(p.key);
+      saveConfig();
+      probeMgr.probes = [...probeMgr.probes.filter(x => x.key !== p.key), p];
+      probeMgr.msg = `已添加探测 ${p.key}，约 5~10 秒后自动出现实时延迟。`;
+      nextHistory = 0; renderAll(true); renderEditor(); void update();
+    } catch (err) {
+      probeMgr.msg = '添加失败：' + err.message; renderEditor();
+    }
+  }
+
+  async function deleteBackendProbe(key) {
+    probeMgr.confirmDel = null; probeMgr.msg = `正在移除探测 ${key}…`; renderEditor();
+    try {
+      const res = await fetch('/api/probes/' + encodeURIComponent(key), {
+        method:'DELETE',
+        headers:probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {}
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      probeMgr.probes = probeMgr.probes.filter(x => x.key !== key);
+      const removedNodes = config.edges.filter(e => e.probeKey === key).flatMap(e => [e.from, e.to]);
+      config.edges = config.edges.filter(e => e.probeKey !== key);
+      for (const nid of new Set(removedNodes)) {
+        if (!config.edges.some(e => e.from === nid || e.to === nid)) {
+          config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
+        }
+      }
+      discoveredKeys.delete(key);
+      saveConfig(); syncDiscoveredProbes(discoveredKeys);
+      probeMgr.msg = `已从后端移除探测 ${key}。`;
+      renderAll(true); renderEditor();
+    } catch (err) {
+      probeMgr.msg = '删除失败：' + err.message; renderEditor();
+    }
+  }
+
+  function openEditor(tab = 'nodes', item = null) {
+    byId('detail-drawer').classList.remove('open');
+    activeSelection = null;
+    editorTab = tab;
+    editingItem = item;
+    byId('editor-drawer').classList.add('open');
+    byId('editor-drawer').setAttribute('aria-hidden', 'false');
+    byId('backdrop').classList.add('open');
+    renderEditor();
+  }
+
+  function renderEditor() {
+    [...byId('editor-tabs').querySelectorAll('button')].forEach(b => {
+      b.setAttribute('aria-selected', String(b.dataset.tab === editorTab));
+    });
+    const host = byId('editor-content');
+    if (editorTab === 'nodes') {
+      const {allNodes} = getActiveGraph();
+      const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}">${esc(v.name)} (${k})</option>`).join('');
+      const formHtml = editingItem?.kind === 'node' ? (() => {
+        const n = editingItem.data;
+        return `<form class="ed-form" id="node-form">
+          <div style="font-size:.86rem;font-weight:600">${n.id ? '编辑节点' : '新增节点'}</div>
+          <div class="ed-row">
+            <div class="field"><label>节点名称</label><input name="name" required value="${esc(n.name || '')}" placeholder="如 入口-A / 中转-HK"></div>
+            <div class="field"><label>角色类型</label><select name="role">
+              <option value="user"${n.role === 'user' ? ' selected' : ''}>用户 (排在第一跳前 · 虚线连接)</option>
+              <option value="entry"${n.role === 'entry' ? ' selected' : ''}>入口 / 前置 (第一跳机器)</option>
+              <option value="relay"${n.role === 'relay' ? ' selected' : ''}>中转节点</option>
+              <option value="exit"${n.role === 'exit' ? ' selected' : ''}>落地节点</option>
+            </select></div>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>地区国旗</label><select name="flag">${flagOpts.replace(`value="${n.flag || 'CN'}"`, `value="${n.flag || 'CN'}" selected`)}</select></div>
+            <div class="field"><label>副标题 / 备注</label><input name="subtitle" value="${esc(n.subtitle || '')}" placeholder="如 落地 · 203.0.*.*"></div>
+          </div>
+          ${trafficState.byHost.size && n.role !== 'user' ? `<div class="field"><label>绑定流量主机（节点右下角整机隧道速率）</label><select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>自动按节点名匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>不显示流量</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select></div>` : ''}
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
+            <button type="submit" class="btn btn-primary">保存节点</button>
+          </div>
+        </form>`;
+      })() : `<button type="button" class="btn btn-primary" id="ed-add-node" style="width:100%;justify-content:center;margin-bottom:10px">+ 新增节点（入口 / 中转 / 落地）</button>`;
+
+      host.innerHTML = formHtml + '<div class="ed-list" style="margin-top:10px">' + allNodes.map((n, idx) => `
+        <div class="ed-item">
+          <div class="ed-item-main">
+            <div class="ed-item-title">${flagSvgHtml(n.flag, 16, 11)} ${esc(n.name)} <span class="ed-tag ${n.role}">${ROLE_LABELS[n.role] || n.role}</span>${n.auto ? '<span class="ed-tag auto">自动发现</span>' : ''}</div>
+            <div class="ed-item-sub">${esc(n.subtitle || '无备注')}</div>
+          </div>
+          <div style="display:flex;gap:4px">
+            ${n.auto ? '' : `<button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button><button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="1" title="下移"${idx >= config.nodes.length - 1 ? ' disabled' : ''}>↓</button>`}
+            <button type="button" class="btn btn-xs" data-edit-node="${esc(n.id)}">改</button>
+            ${n.auto ? '' : `<button type="button" class="btn btn-xs btn-danger" data-del-node="${esc(n.id)}">删</button>`}
+          </div>
+        </div>`).join('') + '</div>';
+      bindEditorEvents();
+      return;
+    }
+    if (editorTab === 'edges') {
+      const {allNodes, allEdges} = getActiveGraph();
+      const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)} (${ROLE_LABELS[n.role] || n.role})</option>`).join('');
+      const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}"${k === 'CN' ? ' selected' : ''}>${esc(v.name)} (${k})</option>`).join('');
+      const managedMap = new Map(probeMgr.probes.map(p => [p.key, p]));
+      const probeEdges = (config.settings.autoHideRemoved && hasLiveDiscovery ? getActiveGraph().edges : allEdges).filter(e => e.probeKey);
+      const staticEdges = allEdges.filter(e => !e.probeKey);
+      const mgrCard = probeMgr.status === 'ready' ? (() => {
+        const agOpts = (probeMgr.agents.length ? probeMgr.agents : allNodes.filter(n => n.role === 'entry')).map(a =>
+          `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})</option>`).join('');
+        return `<form class="pub-card" id="backend-probe-form">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong style="font-size:.86rem">新增延迟探测（探针模式）</strong>
+            <button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>测试机器（第一跳入口）</label><select name="agent">${agOpts}</select></div>
+            <div class="field"><label>探测方式（纯延迟）</label><select name="mode" id="bp-mode">
+              <option value="tcp_only">仅 TCP 建连延迟（防禁 Ping）</option>
+              <option value="tcp">TCP + ICMP 延迟</option>
+              <option value="icmp">仅 ICMP Ping 延迟</option>
+            </select></div>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required placeholder="如 example.com:443 或 203.0.113.10"></div>
+            <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="443" placeholder="443"></div>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>自定义名称（用户 / 节点名）</label><input name="name" required placeholder="如 家宽-电信 / 办公网络"></div>
+            <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts}</select><select name="role" style="flex:0 0 88px"><option value="user" selected>用户</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
+            <button type="submit" class="btn btn-primary btn-xs">+ 添加并开始测延迟</button>
+          </div>
+        </form>`;
+      })() : `<div class="pub-card">
+        <div style="font-size:.85rem;font-weight:600">后端探针管理（让入口机 Ping / TCP 测延迟）</div>
+        <div style="font-size:.74rem;color:var(--muted)">输入管理口令连接服务端 <code>/api/probes</code>，即可像探针一样填地址直接增删实时延迟监控（纯延迟，不含速度）。</div>
+        <form id="mgr-connect-form" style="display:flex;gap:6px">
+          <input type="password" name="token" value="${esc(probeMgr.token)}" placeholder="输入管理口令 (Admin Token)" style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#09101b;font-size:.8rem">
+          <button type="submit" class="btn btn-primary btn-xs">${probeMgr.status === 'loading' ? '连接中…' : '连接'}</button>
+        </form>
+        ${probeMgr.msg ? `<div class="meta-line" style="font-size:.74rem;color:${probeMgr.status === 'auth_error' ? 'var(--bad)' : 'var(--warn)'}">${esc(probeMgr.msg)}</div>` : ''}
+      </div>`;
+      const formHtml = editingItem?.kind === 'edge' ? (() => {
+        const e = editingItem.data;
+        const isStatic = !e.probeKey && !e.id;
+        return `<form class="ed-form" id="edge-form">
+          <div style="font-size:.86rem;font-weight:600">${isStatic ? '新增纯展示多跳连线（无探测数据）' : '修改连线信息'}</div>
+          <div class="ed-row">
+            <div class="field"><label>起点节点</label><select name="from">${nodeOpts(e.from)}</select></div>
+            <div class="field"><label>终点节点</label><select name="to">${nodeOpts(e.to)}</select></div>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>对应 Netdata 探测键${isStatic ? '（展示连线留空）' : ''}</label><input name="probeKey" value="${esc(e.probeKey || '')}"${isStatic ? ' readonly placeholder="无探测数据"' : ' readonly'} style="opacity:.72"></div>
+            <div class="field"><label>IP 掩码 / 备注</label><input name="ipMask" value="${esc(e.ipMask || '')}" placeholder="如 198.51.*.*"></div>
+          </div>
+          ${trafficState.live.size ? `<div class="field"><label>绑定隧道实时流量（可选，用户虚线不显示）</label><select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)} (${esc(formatRate(t.totalKbps))})</option>`).join('')}</select></div>` : ''}
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
+            <button type="submit" class="btn btn-primary">保存</button>
+          </div>
+        </form>`;
+      })() : '';
+
+      const probeListHtml = probeEdges.map(e => {
+        const st = getProbeStatus(e.probeKey);
+        const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : '—';
+        const missing = hasLiveDiscovery && !discoveredKeys.has(e.probeKey);
+        const mp = managedMap.get(e.probeKey);
+        const delBtn = probeMgr.status === 'ready' && mp
+          ? (probeMgr.confirmDel === e.probeKey
+            ? `<button type="button" class="btn btn-xs btn-danger" data-confirm-del-probe="${esc(e.probeKey)}">确认删?</button>`
+            : `<button type="button" class="btn btn-xs btn-danger" data-ask-del-probe="${esc(e.probeKey)}">删探测</button>`)
+          : '';
+        return `<div class="ed-probe-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div class="ed-item-title"><span class="dot" data-state="${st.state}"></span><code>${esc(e.probeKey)}</code>${mp ? `<span class="ed-tag">${esc(mp.mode === 'icmp' ? 'ICMP' : mp.mode === 'tcp_only' ? '仅TCP:' + mp.port : 'TCP:' + mp.port)}</span>` : ''}${e.auto ? '<span class="ed-tag auto">自动识别</span>' : ''}${missing ? '<span class="ed-tag" style="color:#fda4af">后端已移除</span>' : ''}</div>
+            <div style="display:flex;align-items:center;gap:5px">
+              <span style="font:600 .78rem/1 var(--mono);color:var(--tone,var(--muted))" data-state="${st.state}">${rtt}</span>
+              <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">备注</button>
+              ${delBtn}
+            </div>
+          </div>
+          <div class="ed-inline-map">
+            <select data-quick-edge="${esc(e.id)}" data-field="from" aria-label="起点节点">${nodeOpts(e.from)}</select>
+            <span style="color:var(--dim);font-size:.8rem">→</span>
+            <select data-quick-edge="${esc(e.id)}" data-field="to" aria-label="终点节点">${nodeOpts(e.to)}</select>
+          </div>
+        </div>`;
+      }).join('');
+
+      const staticListHtml = staticEdges.map(e => `
+        <div class="ed-item">
+          <div class="ed-item-main">
+            <div class="ed-item-title">${esc(allNodes.find(n => n.id === e.from)?.name || e.from)} → ${esc(allNodes.find(n => n.id === e.to)?.name || e.to)} <span class="ed-tag">纯展示</span></div>
+            <div class="ed-item-sub">${esc(e.ipMask || '仅用于表达多跳落地层级')}</div>
+          </div>
+          <button type="button" class="btn btn-xs btn-danger" data-del-edge="${esc(e.id)}">删</button>
+        </div>`).join('');
+
+      host.innerHTML = mgrCard + formHtml +
+        `<div class="ed-sec-title"><span>后端真实探测归属 (${probeEdges.length})</span><span style="font-weight:400;color:var(--dim)">切换下拉即时改线</span></div>` +
+        `<div class="ed-list">${probeListHtml || '<div class="meta-line">暂无后端探测</div>'}</div>` +
+        `<div class="ed-sec-title"><span>纯展示多跳连线 (${staticEdges.length})</span><button type="button" class="btn btn-xs" id="ed-add-static">+ 添加展示连线</button></div>` +
+        `<div class="ed-list">${staticListHtml || '<div class="meta-line">如需表达「IX → 落地」等无探测下游关系可在此添加</div>'}</div>`;
+      bindEditorEvents();
+      return;
+    }
+
+    // Publish & Backup tab
+    host.innerHTML = `<div class="ed-list">
+      <div class="pub-card">
+        <div style="font-size:.88rem;font-weight:640">发布给所有访客（无需后端）</div>
+        <div style="font-size:.76rem;color:var(--muted);line-height:1.5">把当前编排好的入口/落地与排版偏好直接写入新版 <code>index.html</code>，覆盖服务器文件即可永久生效；也可复制带配置的分享链接直接发给别人。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" id="cfg-export-html">下载新 index.html（固化配置）</button>
+          <button type="button" class="btn" id="cfg-share-url">复制配置分享链接</button>
+        </div>
+        <div class="meta-line" id="pub-msg"></div>
+      </div>
+      <label class="switch-row"><span><strong>自动发现新增探测</strong><small>Netdata 新增 portcheck/ping 时自动加入画布</small></span><input type="checkbox" id="set-autodiscover"${config.settings.autoDiscover ? ' checked' : ''}></label>
+      <label class="switch-row"><span><strong>自动隐藏已移除探测</strong><small>Netdata 移除探测后自动从画布隐藏</small></span><input type="checkbox" id="set-autohide"${config.settings.autoHideRemoved ? ' checked' : ''}></label>
+      <label class="switch-row"><span><strong>下方显示探测明细卡片</strong><small>在画布下方展示活跃链路速览</small></span><input type="checkbox" id="set-showlist"${config.settings.showList ? ' checked' : ''}></label>
+      <div class="ed-form" style="margin-top:2px">
+        <div style="font-size:.84rem;font-weight:600">JSON 配置备份 / 导入</div>
+        <div class="field"><textarea id="cfg-json" rows="6" style="font:12px/1.45 var(--mono)">${esc(JSON.stringify(config, null, 2))}</textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
+          <button type="button" class="btn btn-danger" id="cfg-reset">恢复内置默认</button>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn" id="cfg-copy">复制 JSON</button>
+            <button type="button" class="btn btn-primary" id="cfg-apply">导入 JSON</button>
+          </div>
+        </div>
+        <div class="meta-line" id="cfg-msg"></div>
+      </div>
+    </div>`;
+    bindEditorEvents();
+  }
+  function bindEditorEvents() {
+    const host = byId('editor-content');
+    const cancel = byId('ed-cancel');
+    if (cancel) cancel.onclick = () => { editingItem = null; renderEditor(); };
+    const addNodeBtn = byId('ed-add-node');
+    if (addNodeBtn) addNodeBtn.onclick = () => {
+      editingItem = {kind:'node', data:{id:'', name:'', flag:'HK', role:'exit', subtitle:'落地'}};
+      renderEditor();
+    };
+    const mgrConn = byId('mgr-connect-form');
+    if (mgrConn) mgrConn.onsubmit = ev => {
+      ev.preventDefault();
+      connectProbeMgr(new FormData(mgrConn).get('token'));
+    };
+    const mgrDisc = byId('mgr-disconnect');
+    if (mgrDisc) mgrDisc.onclick = () => {
+      probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
+      sessionStorage.removeItem(TOKEN_KEY);
+      renderEditor();
+    };
+    const bpMode = byId('bp-mode'), bpPort = byId('bp-port'), bpHost = byId('bp-host');
+    if (bpMode && bpPort) bpMode.onchange = () => { bpPort.disabled = bpMode.value === 'icmp'; };
+    if (bpHost && bpPort) bpHost.onblur = () => {
+      const m = bpHost.value.trim().match(/^([^:\s]+):(\d{1,5})$/);
+      if (m) { bpHost.value = m[1]; bpPort.value = m[2]; }
+    };
+    const bpForm = byId('backend-probe-form');
+    if (bpForm) bpForm.onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(bpForm);
+      let host = String(fd.get('host') || '').trim();
+      let port = Number(fd.get('port')) || 443;
+      const split = host.match(/^([^:\s]+):(\d{1,5})$/);
+      if (split) { host = split[1]; port = Number(split[2]); }
+      const agent = String(fd.get('agent') || 'gz').trim();
+      const mode = String(fd.get('mode') || 'tcp');
+      const name = String(fd.get('name') || host).trim();
+      const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const slug = ascii ? `${agent}-${ascii}`.slice(0, 32).replace(/-+$/, '') : '';
+      const key = slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`;
+      const role = String(fd.get('role') || 'user'), flag = String(fd.get('flag') || 'CN');
+      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role});
+    };
+    host.querySelectorAll('[data-ask-del-probe]').forEach(btn => btn.onclick = () => {
+      probeMgr.confirmDel = btn.dataset.askDelProbe; renderEditor();
+    });
+    host.querySelectorAll('[data-confirm-del-probe]').forEach(btn => btn.onclick = () => {
+      deleteBackendProbe(btn.dataset.confirmDelProbe);
+    });
+    const addStaticBtn = byId('ed-add-static');
+    if (addStaticBtn) addStaticBtn.onclick = () => {
+      const {allNodes} = getActiveGraph();
+      editingItem = {kind:'edge', data:{id:'', from:allNodes.at(-1)?.id || '', to:allNodes[0]?.id || '', probeKey:'', ipMask:'纯展示多跳'}};
+      renderEditor();
+    };
+    host.querySelectorAll('[data-move-node]').forEach(btn => btn.onclick = () => {
+      const i = config.nodes.findIndex(n => n.id === btn.dataset.moveNode);
+      const j = i + Number(btn.dataset.dir);
+      if (i < 0 || j < 0 || j >= config.nodes.length) return;
+      [config.nodes[i], config.nodes[j]] = [config.nodes[j], config.nodes[i]];
+      saveConfig(); renderEditor(); renderAll(true);
+    });
+    host.querySelectorAll('[data-quick-edge]').forEach(sel => sel.onchange = () => {
+      const id = sel.dataset.quickEdge, field = sel.dataset.field, val = sel.value;
+      promoteAutoEdge(id); promoteAutoNode(val);
+      const edge = config.edges.find(e => e.id === id);
+      if (!edge) return;
+      if ((field === 'from' && val === edge.to) || (field === 'to' && val === edge.from)) return renderEditor();
+      edge[field] = val;
+      saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+    });
+    const nodeForm = byId('node-form');
+    if (nodeForm) nodeForm.onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(nodeForm);
+      const id = editingItem.data.id || ('n-' + Date.now().toString(36));
+      promoteAutoNode(id);
+      const trafficHost = String(fd.get('trafficHost') || '').trim();
+      const prevNode = config.nodes.find(n => n.id === id);
+      const payload = {
+        ...(Number.isFinite(prevNode?.x) ? {x:prevNode.x, y:prevNode.y} : {}),
+        id, name:String(fd.get('name')).trim(), flag:String(fd.get('flag')), role:String(fd.get('role')), subtitle:String(fd.get('subtitle')).trim(),
+        ...(trafficHost ? {trafficHost} : {})
+      };
+      if (!payload.name) return;
+      const idx = config.nodes.findIndex(n => n.id === id);
+      if (idx >= 0) config.nodes[idx] = payload; else config.nodes.push(payload);
+      saveConfig(); editingItem = null;
+      syncDiscoveredProbes(discoveredKeys);
+      renderEditor(); renderAll(true);
+    };
+    const edgeForm = byId('edge-form');
+    if (edgeForm) edgeForm.onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(edgeForm);
+      const from = String(fd.get('from')), to = String(fd.get('to'));
+      if (!from || !to || from === to) return;
+      const id = editingItem.data.id || ('e-' + Date.now().toString(36));
+      promoteAutoEdge(id); promoteAutoNode(from); promoteAutoNode(to);
+      const trafficKey = String(fd.get('trafficKey') || '').trim();
+      const payload = {id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(), ...(trafficKey ? {trafficKey} : {})};
+      const idx = config.edges.findIndex(e => e.id === id);
+      if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);
+      saveConfig(); editingItem = null;
+      syncDiscoveredProbes(discoveredKeys);
+      renderEditor(); renderAll(true);
+    };
+    host.querySelectorAll('[data-edit-node]').forEach(btn => btn.onclick = () => {
+      const n = [...config.nodes, ...autoNodes].find(x => x.id === btn.dataset.editNode);
+      if (n) { editingItem = {kind:'node', data:{...n}}; renderEditor(); }
+    });
+    host.querySelectorAll('[data-del-node]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.delNode;
+      config.nodes = config.nodes.filter(n => n.id !== id);
+      config.edges = config.edges.filter(e => e.from !== id && e.to !== id);
+      saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+    });
+    host.querySelectorAll('[data-edit-edge]').forEach(btn => btn.onclick = () => {
+      const e = [...config.edges, ...autoEdges].find(x => x.id === btn.dataset.editEdge);
+      if (e) { editingItem = {kind:'edge', data:{...e}}; renderEditor(); }
+    });
+    host.querySelectorAll('[data-del-edge]').forEach(btn => btn.onclick = () => {
+      config.edges = config.edges.filter(e => e.id !== btn.dataset.delEdge);
+      saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+    });
+    const setAuto = byId('set-autodiscover'), setHide = byId('set-autohide'), setList = byId('set-showlist');
+    if (setAuto) setAuto.onchange = () => { config.settings.autoDiscover = setAuto.checked; saveConfig(); syncDiscoveredProbes(discoveredKeys); renderAll(true); };
+    if (setHide) setHide.onchange = () => { config.settings.autoHideRemoved = setHide.checked; saveConfig(); renderAll(true); };
+    if (setList) setList.onchange = () => { config.settings.showList = setList.checked; saveConfig(); renderAll(); };
+    const expHtml = byId('cfg-export-html'), shareUrl = byId('cfg-share-url'), pubMsg = byId('pub-msg');
+    if (expHtml) expHtml.onclick = () => {
+      exportBakedHtml();
+      pubMsg.textContent = '已下载新版 index.html，覆盖服务器文件即可对所有访客生效。';
+    };
+    if (shareUrl) shareUrl.onclick = () => {
+      const base = location.href.split('#')[0];
+      const url = base + '#cfg=' + encodeConfigHash(config);
+      navigator.clipboard?.writeText(url).then(() => { pubMsg.textContent = '配置分享链接已复制到剪贴板。'; }, () => { pubMsg.textContent = url; });
+    };
+    const cfgCopy = byId('cfg-copy'), cfgApply = byId('cfg-apply'), cfgReset = byId('cfg-reset'), cfgMsg = byId('cfg-msg');
+    if (cfgCopy) cfgCopy.onclick = () => navigator.clipboard?.writeText(byId('cfg-json').value).then(() => { cfgMsg.textContent = '已复制到剪贴板。'; });
+    if (cfgApply) cfgApply.onclick = () => {
+      try {
+        const parsed = JSON.parse(byId('cfg-json').value);
+        if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) throw new Error('缺少 nodes 或 edges 数组');
+        config = {version:2, settings:{...DEFAULT_CONFIG.settings, ...(parsed.settings || {})}, nodes:parsed.nodes, edges:parsed.edges};
+        saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+        byId('cfg-msg').textContent = '配置已导入并生效。';
+      } catch (err) { cfgMsg.textContent = '导入失败：' + err.message; }
+    };
+    if (cfgReset) cfgReset.onclick = () => {
+      config = cloneDefault(); saveConfig();
+      if (location.hash.includes('cfg=')) try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+      syncHudToggles(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+    };
+  }
+  function shareable(history) {
+    if (!history) return false;
+    const {edges} = getActiveGraph();
+    return edges.some(e => {
+      if (!e.probeKey) return false;
+      const t = history.totals[e.probeKey];
+      return t && (t.probes > 0 || t.sent > 0);
+    });
+  }
+
+  function makeSnapshot(history, selected) {
+    const {nodes, edges} = getActiveGraph();
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const activeProbes = edges.filter(e => e.probeKey && history.series[e.probeKey]);
+    const highest = Math.max(0, ...activeProbes.flatMap(e => history.series[e.probeKey].map(p => p.value ?? 0)));
+    const ceiling = Math.max(25, Math.ceil(highest / 25) * 25);
+    const cards = activeProbes.map(e => {
+      const from = nodeMap.get(e.from)?.name || e.from, to = nodeMap.get(e.to)?.name || e.to;
+      const {probes = 0, failures = 0, sent = 0, lost = 0} = history.totals[e.probeKey] || {};
+      const pts = history.series[e.probeKey] || [];
+      const valid = pts.filter(p => Number.isFinite(p.value));
+      const mean = valid.length ? num(valid.reduce((s, p) => s + p.value, 0) / valid.length, 1) + ' ms' : '—';
+      const peak = valid.length ? num(Math.max(...valid.map(p => p.value)), 1) + ' ms' : '—';
+      let path = '', dots = '', conn = false;
+      for (const [j, {value}] of pts.entries()) {
+        if (!Number.isFinite(value)) { conn = false; continue; }
+        const x = (4 + 312 * (j + 1) / pts.length).toFixed(1);
+        const y = (69 - 63 * value / ceiling).toFixed(1);
+        path += (conn ? 'L' : 'M') + x + ' ' + y;
+        if (!conn && !Number.isFinite(pts[j + 1]?.value)) dots += `<circle cx="${x}" cy="${y}" r="2"/>`;
+        conn = true;
+      }
+      const fig = valid.length ? `<svg viewBox="0 0 320 75" preserveAspectRatio="none"><path class="g" d="M4 6H316M4 37.5H316M4 69H316"/><path class="t" d="${path}"/>${dots}</svg>` : '<p class="empty">暂无成功建连样本</p>';
+      return `<article><h2>${esc(from)} → ${esc(to)}</h2><dl><div><dt>TCP 失败率</dt><dd><b>${ratio(failures, probes)}${probes ? '<small>%</small>' : ''}</b><span>${probes ? failures + ' / ' + probes + ' 次' : '暂无有效采样'}</span></dd></div><div><dt>ICMP 丢包率</dt><dd><b>${ratio(lost, sent)}${sent ? '<small>%</small>' : ''}</b><span>${sent ? lost + ' / ' + sent + ' 包' : '暂无有效采样'}</span></dd></div></dl><figure>${fig}<figcaption><span>均值 <b>${mean}</b></span><span>峰值 <b>${peak}</b></span></figcaption></figure></article>`;
+    }).join('');
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Netdata 链路拓扑监控 · 离线快照</title><style>:root{color-scheme:dark;--bg:#080d14;--panel:#0f1826;--line:#26374e;--fg:#eef4fb;--soft:#9eb1c7;--accent:#4ade9f;font:100%/1.5 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg)}main{width:min(calc(100% - 32px),960px);margin:auto;padding:28px 0}h1,h2,p,dl,dd,figure{margin:0}header{padding-bottom:14px;border-bottom:1px solid var(--line)}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}article{padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px}dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}dt,dd span,figcaption{color:var(--soft);font-size:.8rem}dd b{font-size:1.3rem}dd span{display:block}figure{border-top:1px solid var(--line);padding-top:6px}svg{width:100%;height:75px;display:block}svg path{fill:none;vector-effect:non-scaling-stroke}.g{stroke:var(--line)}.t{stroke:var(--accent);stroke-width:1.7}svg circle{fill:var(--accent)}figcaption{display:flex;justify-content:space-between;margin-top:4px}@media(max-width:600px){section{grid-template-columns:1fr}}</style></head><body><main><header><h1>Netdata 链路拓扑监控 · 离线快照</h1><p style="color:var(--soft);font-size:.85rem;margin-top:4px">${esc(RANGES[selected].label)}窗口 · ${esc(snapshotTime.format(history.start))} 至 ${esc(snapshotTime.format(history.end))}（UTC+8）· 刻度 0–${ceiling} ms</p></header><section>${cards}</section></main></body></html>`;
+  }
+
+  function downloadSnapshot() {
+    const history = histories.get(range);
+    if (!shareable(history)) return;
+    const blob = new Blob([makeSnapshot(history, range)], {type:'text/html;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'netdata-topo-snapshot-' + range + 'm.html';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    byId('share-status').textContent = '已导出离线快照 HTML。';
+  }
+  const refreshBtn = byId('refresh'), shareBtn = byId('share'), noticeEl = byId('notice');
+
+  function setConnection(state, label, message = '', actionHtml = '') {
+    byId('connection').dataset.state = state;
+    byId('connection-label').textContent = label;
+    noticeEl.dataset.state = state;
+    noticeEl.hidden = !message;
+    byId('notice-text').textContent = message;
+    byId('notice-actions').innerHTML = actionHtml;
+  }
+
+  function updateButtons() {
+    refreshBtn.disabled = standalone || demoMode || !navigator.onLine || Boolean(liveRequest || historyRequest);
+    shareBtn.disabled = !shareable(histories.get(range));
+    byId('refresh-label').textContent = liveRequest || historyRequest ? '刷新中' : '刷新';
+  }
+
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (!standalone && !demoMode && !document.hidden && navigator.onLine) timer = setTimeout(update, delay);
+  }
+
+  function stopHistory() { historyRequest?.abort(); historyRequest = null; }
+
+  async function updateHistory(force = false) {
+    if (standalone || demoMode || document.hidden || !navigator.onLine || historyRequest || (!force && Date.now() < nextHistory)) return;
+    const selected = range, ctrl = new AbortController();
+    historyRequest = ctrl;
+    if (!histories.has(selected)) { historyPhase = 'loading'; renderAll(); }
+    updateButtons();
+    try {
+      const result = await query(selected * 60, ctrl.signal);
+      void fetchTrafficHistory(selected, ctrl.signal).then(() => { if (activeSelection) renderDetailDrawer(); });
+      if (ctrl.signal.aborted || selected !== range) return;
+      recordHistory(selected, result, true);
+      if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + PERIOD) {
+        recordHistory(selected, latestSnapshot);
+      }
+      historyPhase = 'ready'; nextHistory = Infinity;
+    } catch {
+      if (ctrl.signal.aborted || selected !== range) return;
+      historyPhase = 'error'; nextHistory = Date.now() + PERIOD;
+    } finally {
+      if (historyRequest === ctrl) { historyRequest = null; updateButtons(); renderAll(); }
+    }
+  }
+
+  async function update() {
+    clearTimeout(timer);
+    if (standalone || demoMode || document.hidden || !navigator.onLine) return;
+    if (liveRequest) { restart = true; return; }
+    const ctrl = new AbortController();
+    liveRequest = ctrl; updateButtons(); void updateHistory();
+    try {
+      const [result] = await Promise.all([query(RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
+      if (ctrl.signal.aborted) return;
+      const prevSig = [...discoveredKeys].sort().join(',');
+      let pruned = false;
+      if (result.discovered.size) pruned = syncDiscoveredProbes(result.discovered, result.hostMap);
+      const changed = pruned || [...discoveredKeys].sort().join(',') !== prevSig;
+      latestSnapshot = result; attempted = true;
+      let fresh = 0;
+      const tracked = getTrackedProbeKeys();
+      for (const key of tracked) {
+        const entry = summarize(result.series[key], result.end);
+        values[key] = Object.fromEntries(TCP_METRICS.map(m => [m, {value:entry[m], stale:false}]));
+        if (entry.probe !== null) fresh++;
+      }
+      const history = histories.get(range);
+      if (history && result.end !== null) {
+        if (result.start > history.end + PERIOD) { nextHistory = 0; void updateHistory(); }
+        else recordHistory(range, result);
+      }
+      if (fresh) {
+        lastUpdate = Date.now();
+        byId('last-update').textContent = '更新于 ' + clockSeconds.format(lastUpdate) + ' · UTC+8';
+      }
+      failures = 0;
+      const activeProbeCount = getActiveGraph().edges.filter(e => e.probeKey).length;
+      if (fresh < activeProbeCount) setConnection('partial', '采样不完整', fresh ? '部分链路暂无最新 TCP 探测结果。' : 'Netdata 暂无活跃 TCP 探测结果，将继续读取。');
+      else setConnection('online', '数据源已连接');
+      renderAll(changed);
+    } catch {
+      if (ctrl.signal.aborted) return;
+      failures++; attempted = true;
+      for (const key of getTrackedProbeKeys()) {
+        values[key] = values[key] || {};
+        for (const m of TCP_METRICS) values[key][m] = {...values[key][m], stale:true};
+      }
+      const sec = Math.min(30, 5 * 2 ** Math.min(failures - 1, 3));
+      setConnection('error', '连接中断', '无法读取 Netdata。' + (lastUpdate ? '保留上次数据。' : '') + sec + ' 秒后自动重试。');
+      renderAll();
+    } finally {
+      liveRequest = null; updateButtons();
+      const delay = restart ? 0 : failures ? Math.min(30000, PERIOD * 2 ** Math.min(failures - 1, 3)) : PERIOD;
+      restart = false; schedule(delay);
+    }
+  }
+  function offline() {
+    clearTimeout(timer); liveRequest?.abort(); stopHistory();
+    attempted = true; historyPhase = 'error'; nextHistory = 0;
+    for (const key of getTrackedProbeKeys()) {
+      values[key] = values[key] || {};
+      for (const m of TCP_METRICS) values[key][m] = {...values[key][m], stale:true};
+    }
+    setConnection('offline', '网络已断开', '网络已断开，恢复后自动重新读取。');
+    renderAll(); updateButtons();
+  }
+
+  function loadDemoData() {
+    demoMode = true; attempted = true; historyPhase = 'ready';
+    const now = Math.floor(Date.now() / 5000) * 5000;
+    const baseRtt = {'entry-a-hk':8.4, 'entry-b-hk':26.2, 'hk-sg':31.5};
+    const keys = [...new Set([...Object.keys(baseRtt), ...getTrackedProbeKeys()])];
+    const series = {};
+    for (const k of keys) {
+      const b = baseRtt[k] ?? 24.5;
+      series[k] = Array.from({length: 360}, (_, i) => {
+        const t = now - (359 - i) * 5000;
+        const jitter = Math.sin(i * 0.23 + k.length) * 1.6 + (Math.random() - 0.5) * 1.4;
+        const ok = Math.random() > 0.008;
+        return {time:t, value:ok ? Math.max(1.2, b + jitter) : null, status:ok ? 'success' : 'timeout', sent:5, lost:ok ? 0 : 1};
+      });
+    }
+    const snap = {series, discovered:new Set(keys), start:now - 359 * 5000, end:now};
+    syncDiscoveredProbes(snap.discovered);
+    for (const k of keys) {
+      const e = summarize(series[k], now);
+      values[k] = Object.fromEntries(TCP_METRICS.map(m => [m, {value:e[m], stale:false}]));
+    }
+    [30, 60, 360].forEach(r => recordHistory(r, snap, true));
+    lastUpdate = Date.now();
+    byId('last-update').textContent = '演示数据 · UTC+8';
+    setConnection('online', '演示模式', '当前为本地文件演示数据，部署到站点后自动连接 /api/v3/data 实时数据源。');
+    renderAll(true); updateButtons();
+  }
+
+  // Stage pan / zoom / drag-node / drag-wire / click delegation
+  const stage = byId('topo-stage');
+  let drag = null;
+  function toWorld(clientX, clientY) {
+    const r = stage.getBoundingClientRect();
+    return {x: (clientX - r.left - viewState.x) / viewState.scale, y: (clientY - r.top - viewState.y) / viewState.scale};
+  }
+  function closeCanvasPop() { byId('canvas-pop').hidden = true; }
+
+  stage.addEventListener('pointerdown', ev => {
+    if (ev.target.closest('.topo-controls, .topo-hud-top, .canvas-pop')) return;
+    closeCanvasPop();
+    if (canvasEditMode) {
+      const portEl = ev.target.closest('[data-port-from]');
+      if (portEl) {
+        const fromId = portEl.dataset.portFrom;
+        const {nodes, edges} = getFilteredGraph();
+        const layout = computeLayout(nodes, groupEdges(edges));
+        const p = layout.pos.get(fromId);
+        if (p) {
+          drag = {kind:'wire', id:ev.pointerId, fromId, x1:p.x + NODE_W, y1:p.y + NODE_H / 2, moved:true, dropId:null};
+          try { stage.setPointerCapture(ev.pointerId); } catch {}
+          return;
+        }
+      }
+      const nodeEl = ev.target.closest('[data-node-id]');
+      if (nodeEl) {
+        const nid = nodeEl.dataset.nodeId;
+        const {nodes, edges} = getFilteredGraph();
+        const layout = computeLayout(nodes, groupEdges(edges));
+        const p = layout.pos.get(nid);
+        if (p) {
+          drag = {kind:'node', id:ev.pointerId, nid, sx:ev.clientX, sy:ev.clientY, ox:p.x, oy:p.y, moved:false, target:ev.target};
+          return;
+        }
+      }
+    }
+    drag = {kind:'pan', id:ev.pointerId, sx:ev.clientX, sy:ev.clientY, vx:viewState.x, vy:viewState.y, moved:false, target:ev.target};
+  });
+  stage.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (drag.kind === 'wire') {
+      const pt = toWorld(ev.clientX, ev.clientY);
+      const wire = byId('temp-wire');
+      if (wire) {
+        const dx = pt.x - drag.x1;
+        const c1 = drag.x1 + Math.max(40, Math.abs(dx) * 0.45), c2 = pt.x - Math.max(40, Math.abs(dx) * 0.45);
+        wire.setAttribute('d', `M ${drag.x1} ${drag.y1} C ${c1.toFixed(1)} ${drag.y1}, ${c2.toFixed(1)} ${pt.y.toFixed(1)}, ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+      }
+      const hit = document.elementsFromPoint(ev.clientX, ev.clientY).find(el => el.closest?.('[data-node-id]'))?.closest?.('[data-node-id]');
+      const nextDrop = hit && hit.dataset.nodeId !== drag.fromId ? hit.dataset.nodeId : null;
+      if (nextDrop !== drag.dropId) {
+        byId('topo-svg').querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+        if (nextDrop) byId('topo-svg').querySelector(`[data-node-id="${CSS.escape(nextDrop)}"]`)?.classList.add('drop-target');
+        drag.dropId = nextDrop;
+      }
+      return;
+    }
+    const dx = ev.clientX - drag.sx, dy = ev.clientY - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) > 4) {
+      drag.moved = true;
+      if (drag.kind === 'pan') stage.classList.add('panning');
+      try { stage.setPointerCapture(ev.pointerId); } catch {}
+    }
+    if (!drag.moved) return;
+    if (drag.kind === 'pan') { viewState.x = drag.vx + dx; viewState.y = drag.vy + dy; applyViewport(); return; }
+    if (drag.kind === 'node') {
+      promoteAutoNode(drag.nid);
+      const node = config.nodes.find(n => n.id === drag.nid);
+      if (!node) return;
+      node.x = Math.round((drag.ox + dx / viewState.scale) / 12) * 12;
+      node.y = Math.round((drag.oy + dy / viewState.scale) / 12) * 12;
+      renderTopology();
+    }
+  });
+  stage.addEventListener('pointerup', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const cur = drag;
+    drag = null; stage.classList.remove('panning');
+    if (cur.kind === 'wire') {
+      byId('temp-wire')?.setAttribute('d', '');
+      byId('topo-svg').querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+      if (cur.dropId && cur.dropId !== cur.fromId) {
+        promoteAutoNode(cur.fromId); promoteAutoNode(cur.dropId);
+        if (!config.edges.some(e => e.from === cur.fromId && e.to === cur.dropId)) {
+          config.edges.push({id:'e-' + Date.now().toString(36), from:cur.fromId, to:cur.dropId, probeKey:'', ipMask:'连线'});
+          saveConfig(); renderAll();
+        }
+      }
+      return;
+    }
+    if (cur.kind === 'node') {
+      if (cur.moved) { saveConfig(); return; }
+      return openCanvasPop(cur.nid, ev.clientX, ev.clientY);
+    }
+    if (cur.moved) return;
+    const edgeEl = cur.target.closest('[data-edge-id]');
+    if (edgeEl) return canvasEditMode ? openEdgePop(edgeEl.dataset.edgeId, ev.clientX, ev.clientY) : openEdgeDetail(edgeEl.dataset.edgeId);
+    const nodeEl = cur.target.closest('[data-node-id]');
+    if (nodeEl) return openNodeDetail(nodeEl.dataset.nodeId);
+  });
+  stage.addEventListener('contextmenu', ev => {
+    const nodeEl = ev.target.closest('[data-node-id]');
+    if (nodeEl) { ev.preventDefault(); closeDrawers(); openCanvasPop(nodeEl.dataset.nodeId, ev.clientX, ev.clientY); }
+  });
+  stage.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const rect = stage.getBoundingClientRect();
+    zoomBy(ev.deltaY < 0 ? 1.12 : 0.89, ev.clientX - rect.left, ev.clientY - rect.top);
+  }, {passive:false});
+  function summarizeChainRtt(edgeObjs) {
+    if (!edgeObjs.length) return '';
+    const outMap = new Map(), inDeg = new Map();
+    for (const e of edgeObjs) {
+      if (!outMap.has(e.from)) outMap.set(e.from, []);
+      outMap.get(e.from).push(e);
+      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+      if (!inDeg.has(e.from)) inDeg.set(e.from, 0);
+    }
+    const starts = [...inDeg.entries()].filter(([, d]) => d === 0).map(([id]) => id);
+    const totals = []; let maxHops = 0;
+    const dfs = (u, sum, hops, seen) => {
+      const nexts = (outMap.get(u) || []).filter(e => !seen.has(e.to));
+      if (!nexts.length) {
+        if (hops > maxHops) maxHops = hops;
+        if (hops > 0 && sum > 0) totals.push(sum);
+        return;
+      }
+      for (const e of nexts) {
+        seen.add(e.to);
+        dfs(e.to, sum + (Number.isFinite(e.rtt) ? e.rtt : 0), hops + 1, seen);
+        seen.delete(e.to);
+      }
+    };
+    starts.forEach(s => dfs(s, 0, 0, new Set([s])));
+    if (maxHops <= 1 || !totals.length) return '';
+    const minT = Math.min(...totals), maxT = Math.max(...totals);
+    return maxT - minT < 0.5 ? ` · 全链路累计 ${num(minT, 1)} ms (${maxHops} 跳)` : ` · 全链路累计 ${num(minT, 1)}–${num(maxT, 1)} ms (${maxHops} 跳)`;
+  }
+
+  const defaultHint = '悬停节点或延迟胶囊追踪整条多跳链路 · 点击查看详情';
+  let lastHoverKey = '';
+  function setHoverFocus(target) {
+    const svg = byId('topo-svg');
+    const edgeEl = target?.closest?.('[data-edge-id]');
+    const nodeEl = !edgeEl ? target?.closest?.('[data-node-id]') : null;
+    const key = edgeEl ? 'e:' + edgeEl.dataset.edgeId : nodeEl ? 'n:' + nodeEl.dataset.nodeId : '';
+    if (key === lastHoverKey) return;
+    lastHoverKey = key;
+    svg.querySelectorAll('.hi, .hi-main').forEach(el => el.classList.remove('hi', 'hi-main'));
+    if (!key) {
+      svg.classList.remove('has-hover');
+      byId('topo-hint').textContent = defaultHint;
+      return;
+    }
+    svg.classList.add('has-hover');
+    const allEdges = [...svg.querySelectorAll('.edge-g')].map(el => ({
+      id:el.dataset.edgeId, from:el.dataset.from, to:el.dataset.to,
+      rtt:el.dataset.rtt ? Number(el.dataset.rtt) : null
+    }));
+    let chain;
+    if (edgeEl) {
+      const cur = allEdges.find(e => e.id === edgeEl.dataset.edgeId);
+      chain = cur ? traceReachable([cur.from], [cur.to], allEdges) : {nodeIds:new Set(), edges:new Set()};
+      if (cur) chain.edges.add(cur);
+      svg.querySelectorAll(`[data-edge-id="${CSS.escape(edgeEl.dataset.edgeId)}"]`).forEach(el => el.classList.add('hi-main'));
+      byId('topo-hint').textContent = `当前路线：${edgeEl.dataset.route || edgeEl.dataset.edgeId}${summarizeChainRtt([...chain.edges])}`;
+    } else if (nodeEl) {
+      const nid = nodeEl.dataset.nodeId;
+      chain = traceReachable([nid], [nid], allEdges);
+      const nodeName = getActiveGraph().nodes.find(n => n.id === nid)?.name || nid;
+      byId('topo-hint').textContent = `全链路追踪：${nodeName}（关联 ${chain.edges.size} 段）${summarizeChainRtt([...chain.edges])}`;
+    }
+    chain.edges.forEach(e => svg.querySelectorAll(`[data-edge-id="${CSS.escape(e.id)}"]`).forEach(el => el.classList.add('hi')));
+    chain.nodeIds.forEach(id => {
+      svg.querySelector(`[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hi');
+      svg.querySelector(`[data-entry-node="${CSS.escape(id)}"]`)?.classList.add('hi');
+    });
+  }
+  byId('topo-filter-bar').addEventListener('click', ev => {
+    const chip = ev.target.closest('[data-filter-node]');
+    if (!chip) return;
+    const next = chip.dataset.filterNode || null;
+    activeFilter = activeFilter === next ? null : next;
+    renderAll(true);
+  });
+  function openCanvasPop(nodeId, clientX, clientY) {
+    const pop = byId('canvas-pop');
+    const n = [...config.nodes, ...autoNodes].find(x => x.id === nodeId);
+    if (!n) return;
+    const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}"${k === n.flag ? ' selected' : ''}>${esc(v.name)} (${k})</option>`).join('');
+    const hostOpts = trafficState.byHost.size && n.role !== 'user'
+      ? `<select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>流量主机：自动按名匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>流量主机：不显示</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select>`
+      : '';
+    pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>快捷编辑节点</strong><button type="button" class="btn btn-xs btn-ghost" id="pop-close">✕</button></div>
+      <form id="pop-form" style="display:flex;flex-direction:column;gap:7px">
+        <input name="name" required value="${esc(n.name)}" placeholder="节点名称">
+        <div style="display:flex;gap:6px">
+          <select name="flag" style="flex:1">${flagOpts}</select>
+          <select name="role" style="flex:0 0 82px">
+            <option value="user"${n.role === 'user' ? ' selected' : ''}>用户</option>
+            <option value="entry"${n.role === 'entry' ? ' selected' : ''}>入口</option>
+            <option value="relay"${n.role === 'relay' ? ' selected' : ''}>中转</option>
+            <option value="exit"${n.role === 'exit' ? ' selected' : ''}>落地</option>
+          </select>
+        </div>
+        <input name="subtitle" value="${esc(n.subtitle || '')}" placeholder="副标题 / 备注">
+        ${hostOpts}
+        <div style="display:flex;justify-content:space-between;gap:6px;margin-top:2px">
+          <button type="button" class="btn btn-xs btn-danger" id="pop-del">删节点</button>
+          <button type="submit" class="btn btn-xs btn-primary">保存</button>
+        </div>
+      </form>`;
+    const r = stage.getBoundingClientRect();
+    const left = Math.max(12, Math.min(r.width - 270, clientX - r.left + 12));
+    const top = Math.max(54, Math.min(r.height - 210, clientY - r.top - 20));
+    pop.style.left = left + 'px'; pop.style.top = top + 'px';
+    pop.hidden = false;
+    byId('pop-close').onclick = closeCanvasPop;
+    byId('pop-del').onclick = () => {
+      promoteAutoNode(nodeId);
+      config.nodes = config.nodes.filter(x => x.id !== nodeId);
+      config.edges = config.edges.filter(e => e.from !== nodeId && e.to !== nodeId);
+      saveConfig(); closeCanvasPop(); renderAll(true);
+    };
+    byId('pop-form').onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      promoteAutoNode(nodeId);
+      const target = config.nodes.find(x => x.id === nodeId);
+      if (target) {
+        target.name = String(fd.get('name')).trim() || target.name;
+        target.flag = String(fd.get('flag'));
+        target.role = String(fd.get('role'));
+        target.subtitle = String(fd.get('subtitle')).trim();
+        const th = String(fd.get('trafficHost') || '').trim();
+        if (th) target.trafficHost = th; else delete target.trafficHost;
+        saveConfig();
+      }
+      closeCanvasPop(); renderAll();
+    };
+  }
+
+  function openEdgePop(pairId, clientX, clientY) {
+    const pop = byId('canvas-pop');
+    const {allNodes, allEdges} = getActiveGraph();
+    const list = allEdges.filter(e => (e.from + '->' + e.to) === pairId);
+    if (!list.length) return;
+    const e = list[0];
+    const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)}</option>`).join('');
+    const trOpts = trafficState.live.size
+      ? `<select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)}</option>`).join('')}</select>`
+      : '';
+    pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>编辑 / 剪断连线</strong><button type="button" class="btn btn-xs btn-ghost" id="pop-close">✕</button></div>
+      <form id="pop-edge-form" style="display:flex;flex-direction:column;gap:7px">
+        <div class="meta-line" style="font-size:.72rem">探测键：<code>${esc(e.probeKey || '纯展示连线')}</code>${list.length > 1 ? `（共 ${list.length} 条）` : ''}</div>
+        <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:5px;align-items:center">
+          <select name="from">${nodeOpts(e.from)}</select><span style="color:var(--dim)">→</span><select name="to">${nodeOpts(e.to)}</select>
+        </div>
+        ${trOpts}
+        <div style="display:flex;justify-content:space-between;gap:6px;margin-top:2px">
+          <button type="button" class="btn btn-xs btn-danger" id="pop-cut-edge">✂ 剪断连线</button>
+          <button type="submit" class="btn btn-xs btn-primary">保存</button>
+        </div>
+      </form>`;
+    const r = stage.getBoundingClientRect();
+    pop.style.left = Math.max(12, Math.min(r.width - 270, clientX - r.left + 12)) + 'px';
+    pop.style.top = Math.max(54, Math.min(r.height - 190, clientY - r.top - 20)) + 'px';
+    pop.hidden = false;
+    byId('pop-close').onclick = closeCanvasPop;
+    byId('pop-cut-edge').onclick = () => {
+      config.hiddenProbes = config.hiddenProbes || [];
+      for (const item of list) {
+        if (item.probeKey && !config.hiddenProbes.includes(item.probeKey)) config.hiddenProbes.push(item.probeKey);
+        config.edges = config.edges.filter(x => x.id !== item.id);
+      }
+      saveConfig(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap);
+      closeCanvasPop(); renderAll();
+    };
+    byId('pop-edge-form').onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const from = String(fd.get('from')), to = String(fd.get('to'));
+      if (!from || !to || from === to) return;
+      promoteAutoEdge(e.id); promoteAutoNode(from); promoteAutoNode(to);
+      const target = config.edges.find(x => x.id === e.id);
+      if (target) {
+        target.from = from; target.to = to;
+        const tk = String(fd.get('trafficKey') || '').trim();
+        if (tk) target.trafficKey = tk; else delete target.trafficKey;
+        saveConfig();
+      }
+      closeCanvasPop(); renderAll();
+    };
+  }
+
+  function setCanvasEditMode(on) {
+    canvasEditMode = Boolean(on);
+    closeCanvasPop();
+    stage.classList.toggle('edit-mode', canvasEditMode);
+    const btn = byId('toggle-drag-edit');
+    btn.setAttribute('aria-pressed', String(canvasEditMode));
+    btn.classList.toggle('btn-primary', canvasEditMode);
+    btn.textContent = canvasEditMode ? '完成画布编辑' : '画布拖拽编辑';
+    byId('btn-auto-align').hidden = !canvasEditMode;
+    byId('topo-hint').textContent = canvasEditMode
+      ? '画布拖拽模式：拖节点调位置 · 拖蓝点连线 · 点节点改名 · 点连线可剪断或绑流量'
+      : defaultHint;
+    if (canvasEditMode) setHoverFocus(null);
+    renderTopology();
+  }
+  byId('toggle-drag-edit').onclick = () => setCanvasEditMode(!canvasEditMode);
+  byId('btn-auto-align').onclick = () => {
+    config.nodes.forEach(n => { delete n.x; delete n.y; });
+    saveConfig();
+    renderAll(true);
+  };
+
+  stage.addEventListener('pointerover', ev => { if (!drag?.moved && !canvasEditMode) setHoverFocus(ev.target); });
+  stage.addEventListener('pointerleave', () => setHoverFocus(null));
+
+  function syncHudToggles() {
+    const isCurve = (config.settings.edgeStyle || 'curve') !== 'ortho';
+    const showTag = Boolean(config.settings.showRouteTag);
+    const b1 = byId('toggle-edge-style'), b2 = byId('toggle-route-tag');
+    b1.setAttribute('aria-pressed', String(isCurve));
+    b1.textContent = isCurve ? '平滑流线' : '直角折线';
+    b2.setAttribute('aria-pressed', String(showTag));
+  }
+  byId('toggle-edge-style').onclick = () => {
+    config.settings.edgeStyle = (config.settings.edgeStyle || 'curve') === 'ortho' ? 'curve' : 'ortho';
+    saveConfig(); syncHudToggles(); renderTopology();
+  };
+  byId('toggle-route-tag').onclick = () => {
+    config.settings.showRouteTag = !config.settings.showRouteTag;
+    saveConfig(); syncHudToggles(); renderTopology();
+  };
+  syncHudToggles();
+
+  byId('zoom-in').onclick = () => zoomBy(1.18);
+  byId('zoom-out').onclick = () => zoomBy(0.84);
+  byId('zoom-fit').onclick = fitView;
+  byId('open-editor').onclick = () => openEditor('nodes');
+  byId('editor-close').onclick = closeDrawers;
+  byId('detail-close').onclick = closeDrawers;
+  byId('backdrop').onclick = closeDrawers;
+  byId('detail-edit-btn').onclick = () => {
+    if (!activeSelection) return;
+    const {allNodes, allEdges} = getActiveGraph();
+    if (activeSelection.type === 'node') {
+      const n = allNodes.find(x => x.id === activeSelection.id);
+      if (n) openEditor('nodes', {kind:'node', data:{...n}});
+    } else {
+      const e = allEdges.find(x => (x.from + '->' + x.to) === activeSelection.id && (!activeSelection.probeKey || x.probeKey === activeSelection.probeKey))
+        || allEdges.find(x => (x.from + '->' + x.to) === activeSelection.id);
+      if (e) openEditor('edges', {kind:'edge', data:{...e}});
+    }
+  };
+  byId('detail-body').addEventListener('click', ev => {
+    const jump = ev.target.closest('[data-jump-edge]');
+    if (jump) return openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey);
+    const tab = ev.target.closest('[data-select-probe]');
+    if (tab && activeSelection) {
+      activeSelection.probeKey = tab.dataset.selectProbe;
+      detailChartState.hover = null;
+      renderDetailDrawer();
+    }
+  });
+  byId('mini-grid').addEventListener('click', ev => {
+    const card = ev.target.closest('[data-open-edge]');
+    if (card) openEdgeDetail(card.dataset.openEdge, card.dataset.probeKey);
+  });
+  byId('editor-tabs').addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-tab]');
+    if (!btn) return;
+    editorTab = btn.dataset.tab; editingItem = null; renderEditor();
+  });
+  const rangeBtns = [...document.querySelectorAll('[data-range]')];
+  rangeBtns.forEach(btn => btn.onclick = () => {
+    const sel = Number(btn.dataset.range);
+    if (range === sel) return;
+    range = sel;
+    rangeBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    detailChartState.hover = null;
+    stopHistory(); nextHistory = 0;
+    historyPhase = (standalone && !demoMode) || !navigator.onLine ? 'error' : histories.has(range) ? 'ready' : 'loading';
+    byId('share-status').textContent = '';
+    renderAll(); updateButtons();
+    void updateHistory(true);
+  });
+  refreshBtn.onclick = () => { nextHistory = 0; void update(); };
+  shareBtn.onclick = downloadSnapshot;
+  window.addEventListener('keydown', ev => { if (ev.key === 'Escape') { closeDrawers(); closeCanvasPop(); } });
+  window.addEventListener('offline', () => { if (!standalone && !demoMode) offline(); });
+  window.addEventListener('online', () => {
+    if (standalone || demoMode) return;
+    nextHistory = 0;
+    setConnection('loading', '正在重新连接', '网络已恢复，正在重新读取采样…');
+    void update();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (!liveRequest && !standalone && !demoMode) void update();
+  });
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      if (activeSelection?.type === 'edge') drawDetailChart();
+      fitView();
+    }).observe(stage);
+  }
+  noticeEl.addEventListener('click', ev => {
+    if (ev.target.id === 'load-demo-btn') loadDemoData();
+  });
+
+  if (standalone) {
+    attempted = true; historyPhase = 'error';
+    setConnection('offline', '本地预览', '页面以本地文件打开，实时数据需从部署站点读取。', '<button type="button" class="btn btn-primary" id="load-demo-btn">加载演示数据预览</button>');
+    renderAll(true); updateButtons();
+  } else if (!navigator.onLine) offline();
+  else { renderAll(true); void fetchServerMeta(); void update(); }
+})();
+</script>
+</body>
+</html>

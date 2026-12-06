@@ -1,0 +1,16 @@
+[
+  {
+    "id": "entry-a",
+    "name": "入口节点 A",
+    "type": "local",
+    "netdata_dir": "/etc/netdata/go.d"
+  },
+  {
+    "id": "entry-b",
+    "name": "入口节点 B",
+    "type": "ssh",
+    "ssh": "root@198.51.100.11",
+    "ssh_port": 22,
+    "netdata_dir": "/etc/netdata/go.d"
+  }
+]
