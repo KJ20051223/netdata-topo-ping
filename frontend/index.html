@@ -970,6 +970,21 @@
         healed = true;
       }
     }
+    if (lastMetaFetch > 0) {
+      const beforeLen = config.edges.length, dropped = new Set();
+      config.edges = config.edges.filter(e => {
+        if (e.probeKey && (/^u-/.test(e.probeKey) || /-u[a-z0-9]{4,}$/.test(e.probeKey)) && !serverMeta.probes.has(e.probeKey)) {
+          dropped.add(e.from); dropped.add(e.to); return false;
+        }
+        return true;
+      });
+      if (config.edges.length !== beforeLen) {
+        for (const nid of dropped) {
+          if (!config.edges.some(e => e.from === nid || e.to === nid)) config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
+        }
+        healed = true;
+      }
+    }
     if (healed) saveConfig();
     const allCandidateKeys = new Set([...discoveredKeys, ...serverMeta.probes.keys()]);
     if (!config.settings.autoDiscover || !allCandidateKeys.size) return pruned;
@@ -1000,6 +1015,7 @@
       const parts = key.split('-').filter(Boolean);
       const hostHint = inferEntryFromHost(discoveredHostMap.get(key));
       const isUserKey = /^u-/.test(key) || /-u[a-z0-9]{4,}$/.test(key);
+      if (isUserKey && lastMetaFetch > 0 && !serverMeta.probes.has(key)) continue;
       let fromId = null, toId = null;
       if (isUserKey) {
         const ag = hostHint || (parts[0] && PREFIX_HINTS[parts[0].toLowerCase()] ? {id:parts[0].toLowerCase(), ...PREFIX_HINTS[parts[0].toLowerCase()]} : null);
