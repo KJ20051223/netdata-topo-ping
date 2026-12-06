@@ -2349,7 +2349,7 @@
     const failPct = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
     const lossPct = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
     const failDesc = st.totals.probes ? `失败 ${st.totals.failures} / ${st.totals.probes} 次` : unavailable;
-    const lossDesc = st.totals.sent ? `未回 ${st.totals.lost} / ${st.totals.sent} 包` : unavailable;
+    const lossDesc = st.totals.sent ? `未回 ${Math.round(st.totals.lost)} / ${Math.round(st.totals.sent)} 包` : unavailable;
     const probeText = PROBE_LABELS[st.probe] || '—';
     body.innerHTML = `${probeTabs}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
