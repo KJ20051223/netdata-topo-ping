@@ -2025,7 +2025,7 @@
     const padX = sw < 640 ? 18 : sw >= 1680 ? 64 : 40;
     const padY = sw < 640 ? 44 : sw >= 1680 ? 72 : 56;
     const maxScale = sw >= 2100 ? 1.72 : sw >= 1600 ? 1.48 : sw >= 1100 ? 1.26 : 1.1;
-    const minScale = sw < 640 ? 0.24 : 0.34;
+    const minScale = sw < 640 ? 0.15 : 0.28;
     const scale = Math.min(maxScale, Math.max(minScale, Math.min((sw - padX) / w, (sh - padY) / h)));
     viewState.scale = scale;
     viewState.x = (sw - w * scale) / 2 - minX * scale;
@@ -2038,7 +2038,7 @@
     const stage = byId('topo-stage');
     const rect = stage.getBoundingClientRect();
     const ox = cx ?? rect.width / 2, oy = cy ?? rect.height / 2;
-    const next = Math.min(2.6, Math.max(0.22, viewState.scale * factor));
+    const next = Math.min(2.6, Math.max(0.14, viewState.scale * factor));
     const k = next / viewState.scale;
     viewState.x = ox - (ox - viewState.x) * k;
     viewState.y = oy - (oy - viewState.y) * k;
@@ -3244,7 +3244,7 @@
         const rect = stage.getBoundingClientRect();
         const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
         const mx = (p1.x + p2.x) / 2 - rect.left, my = (p1.y + p2.y) / 2 - rect.top;
-        const nextScale = Math.min(2.6, Math.max(0.22, pinch.scale * (dist / pinch.dist)));
+        const nextScale = Math.min(2.6, Math.max(0.14, pinch.scale * (dist / pinch.dist)));
         const k = nextScale / pinch.scale;
         viewState.scale = nextScale;
         viewState.x = mx - (pinch.mx - pinch.vx) * k;
