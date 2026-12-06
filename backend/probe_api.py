@@ -4,7 +4,7 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import ipaddress, json, os, re, socket, subprocess, sys, threading
+import hmac, ipaddress, json, os, re, socket, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlparse
 DATA_DIR = Path(os.environ.get("TOPO_DATA_DIR", "/opt/netdata-topo-api/data"))
 AGENTS_FILE = DATA_DIR / "agents.json"
 PROBES_FILE = DATA_DIR / "probes.json"
+TOPO_FILE = DATA_DIR / "topology.json"
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
@@ -220,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         if not ADMIN_TOKEN:
             self.send_json(500, {"ok": False, "error": "ADMIN_TOKEN not configured"})
             return False
-        if self.headers.get("Authorization", "") != f"Bearer {ADMIN_TOKEN}":
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {ADMIN_TOKEN}"):
             self.send_json(401, {"ok": False, "error": "Unauthorized"})
             return False
         return True
@@ -230,7 +231,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/probes/meta":
             with LOCK:
                 agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
-            return self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes)})
+                topology = load_json(TOPO_FILE, None)
+            return self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes), "topology": topology})
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})
         if not self.check_auth():
@@ -245,6 +247,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = min(65536, int(self.headers.get("Content-Length", "0") or "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+        if path == "/api/probes/topology":
+            # Admin-only: persist frontend topology (node names / notes / layout) for all visitors
+            if not isinstance(body, dict) or not isinstance(body.get("nodes"), list) or not isinstance(body.get("edges"), list):
+                return self.send_json(400, {"ok": False, "error": "Invalid topology"})
+            if len(body["nodes"]) > 64 or len(body["edges"]) > 128:
+                return self.send_json(400, {"ok": False, "error": "Too many nodes or edges"})
+            with LOCK:
+                save_json(TOPO_FILE, body)
+            return self.send_json(200, {"ok": True, "saved": True})
         if path == "/api/probes/sync":
             target = body.get("agent")
             try:
@@ -278,6 +289,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": "Not found"})
         if not self.check_auth():
             return
+        if path == "/api/probes/topology":
+            with LOCK:
+                if TOPO_FILE.exists():
+                    TOPO_FILE.unlink()
+            return self.send_json(200, {"ok": True, "reset": True})
         key = unquote(path[len("/api/probes/"):]).strip()
         if not KEY_RE.match(key):
             return self.send_json(400, {"ok": False, "error": "Invalid key"})

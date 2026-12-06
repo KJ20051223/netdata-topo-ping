@@ -797,8 +797,26 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function saveConfig() {
+  let topoSaveTimer = null, topoSavePending = false, lastServerTopoSig = '';
+  function pushTopologyToServer() {
+    if (!isAdminUnlocked() || standalone || demoMode || !probeMgr.token) return;
+    topoSavePending = true;
+    clearTimeout(topoSaveTimer);
+    topoSaveTimer = setTimeout(async () => {
+      try {
+        const clean = normalizeConfig(config);
+        if (!clean) return;
+        const payload = JSON.stringify(clean);
+        const res = await fetch('/api/probes/topology', {
+          method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer ' + probeMgr.token}, body:payload
+        });
+        if (res.ok) lastServerTopoSig = payload;
+      } catch {} finally { topoSavePending = false; }
+    }, 300);
+  }
+  function saveConfig(syncServer = true) {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch {}
+    if (syncServer) pushTopologyToServer();
   }
 
   const PREFIX_HINTS = {
@@ -863,8 +881,12 @@
     closeDrawers(); syncAdminUi();
   }
   async function verifyAdminToken(tokenInput, silent = false) {
-    const tok = String(tokenInput || '').trim();
+    const tok = String(tokenInput || '').replace(/^[\s`"'：:]+|[\s`"'：:]+$/g, '');
     if (!tok) return false;
+    if (!/^[\x21-\x7e]+$/.test(tok)) {
+      if (!silent) { const e = byId('admin-modal-err'); if (e) e.textContent = '口令包含空格或非英文字符，请只复制纯口令本身。'; }
+      return false;
+    }
     const errEl = byId('admin-modal-err'), subBtn = byId('admin-modal-submit');
     if (!silent) { if (errEl) errEl.textContent = ''; if (subBtn) { subBtn.disabled = true; subBtn.textContent = '验证中…'; } }
     try {
@@ -885,8 +907,8 @@
       const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi();
       if (typeof act === 'function') act();
       return true;
-    } catch {
-      if (!silent && errEl) errEl.textContent = '无法连接服务端验证接口，请稍后重试。';
+    } catch (err) {
+      if (!silent && errEl) errEl.textContent = '验证请求失败：' + (err?.message || '网络连接异常，请稍后重试');
       return false;
     } finally { if (!silent && subBtn) { subBtn.disabled = false; subBtn.textContent = '验证并解锁'; } }
   }
@@ -900,8 +922,20 @@
       const prevSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
       if (Array.isArray(data.agents)) serverMeta.agents = data.agents;
       serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
+      let topoChanged = false;
+      const hasHashCfg = /(?:^#|&)cfg=[A-Za-z0-9_-]+/.test(location.hash || '');
+      if (data.topology && !hasHashCfg && !topoSavePending) {
+        const srvTopo = normalizeConfig(data.topology);
+        if (srvTopo) {
+          const srvSig = JSON.stringify(srvTopo);
+          if (srvSig !== lastServerTopoSig) {
+            lastServerTopoSig = srvSig;
+            if (JSON.stringify(normalizeConfig(config)) !== srvSig) { config = srvTopo; saveConfig(false); topoChanged = true; }
+          }
+        }
+      }
       const nextSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
-      if (nextSig !== prevSig || discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(nextSig !== prevSig); }
+      if (topoChanged || nextSig !== prevSig || discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(topoChanged || nextSig !== prevSig); }
     } catch {} finally { metaInFlight = false; }
   }
 
@@ -1118,13 +1152,24 @@
     return [...keys];
   }
 
-  function promoteAutoNode(id) {
+  function promoteAutoNode(id, withEdges = true) {
     const idx = autoNodes.findIndex(n => n.id === id);
-    if (idx < 0) return;
-    const copy = {...autoNodes[idx]}; delete copy.auto;
-    config.nodes.push(copy);
-    autoNodes.splice(idx, 1);
-    saveConfig();
+    if (idx >= 0) {
+      const copy = {...autoNodes[idx]}; delete copy.auto;
+      if (!config.nodes.some(n => n.id === copy.id)) config.nodes.push(copy);
+      autoNodes.splice(idx, 1);
+    }
+    if (withEdges) {
+      // Also promote attached auto edges so renamed auto-discovered nodes survive refresh
+      for (const ae of autoEdges.filter(e => e.from === id || e.to === id)) {
+        promoteAutoNode(ae.from === id ? ae.to : ae.from, false);
+        const ec = {...ae}; delete ec.auto;
+        if (!config.edges.some(e => e.id === ec.id || (ec.probeKey && e.probeKey === ec.probeKey))) config.edges.push(ec);
+        const ei = autoEdges.indexOf(ae);
+        if (ei >= 0) autoEdges.splice(ei, 1);
+      }
+    }
+    saveConfig(false);
   }
 
   function promoteAutoEdge(id) {
@@ -2868,6 +2913,10 @@
       } catch (err) { cfgMsg.textContent = '导入失败：' + err.message; }
     };
     if (cfgReset) cfgReset.onclick = () => {
+      if (isAdminUnlocked() && probeMgr.token) {
+        lastServerTopoSig = '';
+        void fetch('/api/probes/topology', {method:'DELETE', headers:{'Authorization':'Bearer ' + probeMgr.token}}).catch(() => {});
+      }
       config = cloneDefault(); saveConfig();
       if (location.hash.includes('cfg=')) try { history.replaceState(null, '', location.pathname + location.search); } catch {}
       syncHudToggles(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
@@ -3318,7 +3367,7 @@
         if (th) target.trafficHost = th; else delete target.trafficHost;
         saveConfig();
       }
-      closeCanvasPop(); renderAll();
+      closeCanvasPop(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(true);
     };
   }
 
@@ -3356,7 +3405,7 @@
         config.edges = config.edges.filter(x => x.id !== item.id);
       }
       saveConfig(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap);
-      closeCanvasPop(); renderAll();
+      closeCanvasPop(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(true);
     };
     byId('pop-edge-form').onsubmit = ev => {
       ev.preventDefault();
@@ -3371,7 +3420,7 @@
         if (tk) target.trafficKey = tk; else delete target.trafficKey;
         saveConfig();
       }
-      closeCanvasPop(); renderAll();
+      closeCanvasPop(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(true);
     };
   }
 
