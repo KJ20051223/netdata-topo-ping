@@ -5,6 +5,12 @@
 
 ![Preview](docs/preview.png)
 
+## 给 AI 的一句话部署提示词
+
+如果你在服务器上使用 Claude Code / Codex / OpenClaw / Antigravity 等 AI 运维助手，直接复制下面这句话发给它即可自动完成适配与部署：
+
+> 请克隆 https://github.com/KJ20051223/netdata-topo-ping 并阅读 README.md，结合我当前服务器上的 Netdata（检查 `portcheck` / `ping` / 可选 `tunnel.traffic` 采集配置与节点串流状态），帮我部署单文件前端 `frontend/index.html`、配置带 `contexts` 白名单的 Nginx 反代，并按需安装可选的 `backend/probe_api.py` 探针管理服务与 `agents.json`，完成后用公网地址验证 `/api/v3/data`（及 `/api/probes`）全部返回 200 并把访问地址和管理口令发给我。
+
 ## 核心依赖：Netdata
 
 > **本项目强依赖 [Netdata](https://github.com/netdata/netdata) 作为底层探测与时序数据引擎。**  

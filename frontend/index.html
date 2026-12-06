@@ -634,7 +634,7 @@
     ]
   };
   /*__DEFAULT_CONFIG_END__*/
-  const PERIOD = 5000, TIMEOUT = 8000, RECENT_SECONDS = 300;
+  const PERIOD = 1000, SAMPLE_MS = 5000, TIMEOUT = 8000, RECENT_SECONDS = 300;
   const TCP_METRICS = ['rtt','probe','failure'];
   const standalone = location.protocol === 'file:';
   const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit'});
@@ -907,9 +907,13 @@
     };
   }
 
+  let lastFilterSig = '', lastTopoStructSig = '', lastMiniStructSig = '', lastLiveEnd = 0, manualRefresh = false;
   function renderFilterBar() {
     const bar = byId('topo-filter-bar');
     const {nodes} = getActiveGraph();
+    const sig = (activeFilter || '') + '|' + nodes.map(n => `${n.id}:${n.name}:${n.flag}:${n.role}`).join(',');
+    if (sig === lastFilterSig) return;
+    lastFilterSig = sig;
     const users = nodes.filter(n => n.role === 'user');
     const entries = nodes.filter(n => n.role === 'entry');
     const exits = nodes.filter(n => n.role === 'exit');
@@ -1538,6 +1542,76 @@
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const style = config.settings.edgeStyle || 'curve';
     const showRouteTag = Boolean(config.settings.showRouteTag);
+    const structSig = [
+      style, showRouteTag, canvasEditMode, activeFilter || '',
+      nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n) && n.role !== 'user')}`).join(';'),
+      groups.map(g => `${g.id}|${g.items.length}`).join(';')
+    ].join('#');
+
+    if (structSig === lastTopoStructSig && byId('topo-viewport')) {
+      for (const node of nodes) {
+        const gEl = svg.querySelector(`.node-g[data-node-id="${CSS.escape(node.id)}"]`);
+        if (!gEl) continue;
+        const st = nodeAggregateState(node.id, edges);
+        const dotColor = STATE_COLORS[st] || '#64748b';
+        gEl.dataset.state = st;
+        gEl.classList.toggle('active', activeSelection?.type === 'node' && activeSelection.id === node.id);
+        const dot = gEl.querySelector('.status-dot'), ring = gEl.querySelector('.status-ring'), halo = gEl.querySelector('.status-halo');
+        if (dot) dot.setAttribute('fill', dotColor);
+        if (halo) halo.setAttribute('fill', dotColor);
+        if (ring) { ring.setAttribute('stroke', dotColor); ring.style.display = (st === 'good' || st === 'warn' || st === 'bad') ? '' : 'none'; }
+        const trEl = gEl.querySelector('.node-traffic-badge');
+        if (trEl) {
+          const hn = matchNodeHostName(node), ht = hn ? trafficState.byHost.get(hn) : null;
+          trEl.textContent = ht ? `⇄ ${formatRate(ht.totalKbps)}` : '';
+        }
+      }
+      for (const g of groups) {
+        const m = edgeGroupMetrics(g);
+        const isUserEdge = nodeMap.get(g.from)?.role === 'user';
+        const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
+        const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
+        const labelColor = m.stale ? '#6f849e' : m.state === 'bad' ? '#fda4af' : m.state === 'warn' ? '#fcd34d' : m.state === 'good' ? '#6ee7b7' : '#9eb1c7';
+        const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
+        const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
+        const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
+        const fromName = nodeMap.get(g.from)?.name || g.from, toName = nodeMap.get(g.to)?.name || g.to;
+        const routePrefix = showRouteTag ? `${toName.slice(0, 8)} · ` : '';
+        const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
+        const pillW = Math.max(60, fullText.length * 7.9 + 22);
+        const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
+        const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
+        const pathG = svg.querySelector(`.edge-g[data-edge-id="${CSS.escape(g.id)}"]`);
+        if (pathG) {
+          pathG.dataset.state = m.state; pathG.dataset.rtt = rttAttr; pathG.dataset.route = routeTitle;
+          pathG.classList.toggle('active', isActive);
+          pathG.querySelector('.edge-path')?.setAttribute('marker-end', `url(#${arr})`);
+        }
+        const pillG = svg.querySelector(`.edge-pill-g[data-edge-id="${CSS.escape(g.id)}"]`);
+        if (pillG) {
+          pillG.dataset.state = m.state; pillG.dataset.route = routeTitle;
+          pillG.classList.toggle('active', isActive);
+          const rect = pillG.querySelector('.edge-pill-bg');
+          if (rect) { rect.setAttribute('x', (-pillW / 2).toFixed(1)); rect.setAttribute('width', pillW.toFixed(1)); }
+          const rttSpan = pillG.querySelector('.pill-rtt'), trSpan = pillG.querySelector('.pill-tr');
+          if (rttSpan) { rttSpan.textContent = m.rttText; rttSpan.setAttribute('fill', labelColor); }
+          if (trSpan) trSpan.textContent = trafficSuffix;
+        }
+        const flowWrap = svg.querySelector(`.flow-dot-wrap[data-edge-id="${CSS.escape(g.id)}"]`);
+        if (flowWrap) {
+          const active = !isUserEdge && (m.state === 'good' || m.state === 'warn');
+          flowWrap.style.display = active ? '' : 'none';
+          if (active) {
+            const kbps = edgeTraffic?.totalKbps || 0;
+            const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
+            const anim = flowWrap.querySelector('animateMotion');
+            if (anim && anim.getAttribute('dur') !== dur) anim.setAttribute('dur', dur);
+          }
+        }
+      }
+      return;
+    }
+    lastTopoStructSig = structSig;
     let topBypassIdx = 0, botBypassIdx = 0;
     let minArcY = layout.minY || 0, maxArcY = (layout.minY || 0) + layout.height;
     const edgeModels = groups.map((g, idx) => {
@@ -1613,7 +1687,8 @@
         <g transform="translate(64,43)">${flag}</g>
         <text x="88" y="53" fill="#8ea4bf" font-size="11.5">${esc(subText.slice(0, hostTraffic && !isUser ? 10 : 15))}</text>
         ${ringMarkup}
-        <circle cx="${NODE_W - 20}" cy="${dotY}" r="4.8" fill="${dotColor}" style="filter:drop-shadow(0 0 6px ${dotColor})"/>
+        <circle class="status-halo" cx="${NODE_W - 20}" cy="${dotY}" r="8.2" fill="${dotColor}" opacity="0.22"/>
+        <circle class="status-dot" cx="${NODE_W - 20}" cy="${dotY}" r="4.6" fill="${dotColor}"/>
         ${trafficPill}
         ${canvasEditMode ? `<circle class="port-handle" data-port-from="${esc(node.id)}" cx="${NODE_W}" cy="${NODE_H / 2}" r="6.5"><title>拖拽此圆点连接到其他节点</title></circle>` : ''}
       </g>`;
@@ -1649,7 +1724,7 @@
       }
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
         <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
-        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="#9eb1c7" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="#7c93b0" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}${trafficSuffix ? `<tspan fill="#7dd3fc" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan>` : ''}</text>
+        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="#9eb1c7" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="#7c93b0" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="#7dd3fc" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>
       </g>`;
     }
 
@@ -1701,39 +1776,66 @@
       const s = getProbeStatus(e.probeKey).state;
       if (counts[s] !== undefined) counts[s]++;
     }
-    let html = '';
-    for (const e of edges) {
-      const from = nodeMap.get(e.from), to = nodeMap.get(e.to);
-      if (!from || !to) continue;
-      const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
-      const pairId = e.from + '->' + e.to;
-      const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
-      const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
-      const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
-      html += `<button type="button" class="mini-card" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
-        <div class="mini-card-top">
-          <span class="mini-route">${flagSvgHtml(from.flag, 15, 10)} ${esc(from.name)} <span class="arr">→</span> ${flagSvgHtml(to.flag, 15, 10)} ${esc(to.name)}</span>
-          <span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span>
-        </div>
-        <dl class="mini-metrics">
-          <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
-          <div><dt>TCP 失败率</dt><dd>${failStr}</dd></div>
-          <div><dt>ICMP 丢包率</dt><dd>${lossStr}</dd></div>
-        </dl>
-      </button>`;
+    const miniSig = edges.map(e => {
+      const f = nodeMap.get(e.from), t = nodeMap.get(e.to);
+      return `${e.id}|${f?.name || ''}|${f?.flag || ''}|${t?.name || ''}|${t?.flag || ''}|${e.probeKey || ''}`;
+    }).join(';');
+    if (miniSig === lastMiniStructSig && grid.children.length === edges.length && edges.length > 0) {
+      for (const e of edges) {
+        const card = grid.querySelector(`.mini-card[data-edge-uid="${CSS.escape(e.id)}"]`);
+        if (!card) continue;
+        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+        const badge = card.querySelector('.badge');
+        if (badge) { badge.dataset.state = st.state; badge.lastChild.textContent = STATE_LABELS[st.state] || '未知'; }
+        const rttEl = card.querySelector('.mini-rtt');
+        if (rttEl) { rttEl.dataset.state = st.rttState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态'); }
+        const failEl = card.querySelector('[data-mini-fail]'), lossEl = card.querySelector('[data-mini-loss]');
+        if (failEl) failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
+        if (lossEl) lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+      }
+    } else {
+      lastMiniStructSig = miniSig;
+      let html = '';
+      for (const e of edges) {
+        const from = nodeMap.get(e.from), to = nodeMap.get(e.to);
+        if (!from || !to) continue;
+        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+        const pairId = e.from + '->' + e.to;
+        const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
+        const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
+        const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+        html += `<button type="button" class="mini-card" data-edge-uid="${esc(e.id)}" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
+          <div class="mini-card-top">
+            <span class="mini-route">${flagSvgHtml(from.flag, 15, 10)} ${esc(from.name)} <span class="arr">→</span> ${flagSvgHtml(to.flag, 15, 10)} ${esc(to.name)}</span>
+            <span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span>
+          </div>
+          <dl class="mini-metrics">
+            <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
+            <div><dt>TCP 失败率</dt><dd data-mini-fail>${failStr}</dd></div>
+            <div><dt>ICMP 丢包率</dt><dd data-mini-loss>${lossStr}</dd></div>
+          </dl>
+        </button>`;
+      }
+      grid.innerHTML = html || '<div class="notice">当前没有活跃探测链路，点击右上角「探针与配置」可新增节点与连线。</div>';
     }
-    grid.innerHTML = html || '<div class="notice">当前没有活跃探测链路，点击右上角「编辑拓扑」可新增节点与连线。</div>';
     for (const k of Object.keys(counts)) byId('count-' + k).textContent = attempted ? counts[k] : '—';
     const history = histories.get(range);
     byId('range-note').textContent = '统计与走势：近 ' + RANGES[range].label + (history ? ' · 截至 ' + chartTime.format(history.end) : '');
   }
 
-  function renderAll(refit = false) {
-    if (refit) viewState.fitted = false;
+  function renderAll(refit = false, fromPoll = false) {
+    if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; }
     renderFilterBar();
     renderTopology();
     renderMiniGrid();
-    if (activeSelection) renderDetailDrawer();
+    if (activeSelection) {
+      if (fromPoll && (detailChartState.hover !== null || trafficChartState.hover !== null)) {
+        if (activeSelection.type === 'edge') drawDetailChart();
+        if (byId('traffic-canvas')) drawTrafficChart();
+      } else if (!fromPoll) {
+        renderDetailDrawer();
+      }
+    }
   }
   let detailChartState = {hover: null, geometry: null, key: null};
   let trafficChartState = {hover: null, geometry: null, key: null};
@@ -2639,9 +2741,11 @@
   }
 
   function updateButtons() {
-    refreshBtn.disabled = standalone || demoMode || !navigator.onLine || Boolean(liveRequest || historyRequest);
+    const busy = Boolean(manualRefresh && (liveRequest || historyRequest));
+    refreshBtn.disabled = standalone || demoMode || !navigator.onLine || busy;
     shareBtn.disabled = !shareable(histories.get(range));
-    byId('refresh-label').textContent = liveRequest || historyRequest ? '刷新中' : '刷新';
+    const lbl = busy ? '刷新中' : '刷新';
+    if (byId('refresh-label').textContent !== lbl) byId('refresh-label').textContent = lbl;
   }
 
   function schedule(delay) {
@@ -2662,13 +2766,13 @@
       void fetchTrafficHistory(selected, ctrl.signal).then(() => { if (activeSelection) renderDetailDrawer(); });
       if (ctrl.signal.aborted || selected !== range) return;
       recordHistory(selected, result, true);
-      if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + PERIOD) {
+      if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + SAMPLE_MS) {
         recordHistory(selected, latestSnapshot);
       }
       historyPhase = 'ready'; nextHistory = Infinity;
     } catch {
       if (ctrl.signal.aborted || selected !== range) return;
-      historyPhase = 'error'; nextHistory = Date.now() + PERIOD;
+      historyPhase = 'error'; nextHistory = Date.now() + SAMPLE_MS;
     } finally {
       if (historyRequest === ctrl) { historyRequest = null; updateButtons(); renderAll(); }
     }
@@ -2681,7 +2785,9 @@
     const ctrl = new AbortController();
     liveRequest = ctrl; updateButtons(); void updateHistory();
     try {
+      const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
       const [result] = await Promise.all([query(RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
+      const trafficChanged = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',') !== prevTrafficSig;
       if (ctrl.signal.aborted) return;
       const prevSig = [...discoveredKeys].sort().join(',');
       let pruned = false;
@@ -2696,8 +2802,10 @@
         if (entry.probe !== null) fresh++;
       }
       const history = histories.get(range);
-      if (history && result.end !== null) {
-        if (result.start > history.end + PERIOD) { nextHistory = 0; void updateHistory(); }
+      const isNewBucket = result.end !== null && result.end !== lastLiveEnd;
+      if (isNewBucket) lastLiveEnd = result.end;
+      if (history && isNewBucket) {
+        if (result.start > history.end + SAMPLE_MS) { nextHistory = 0; void updateHistory(); }
         else recordHistory(range, result);
       }
       if (fresh) {
@@ -2708,7 +2816,13 @@
       const activeProbeCount = getActiveGraph().edges.filter(e => e.probeKey).length;
       if (fresh < activeProbeCount) setConnection('partial', '采样不完整', fresh ? '部分链路暂无最新 TCP 探测结果。' : 'Netdata 暂无活跃 TCP 探测结果，将继续读取。');
       else setConnection('online', '数据源已连接');
-      renderAll(changed);
+      renderAll(changed, !(changed || isNewBucket || trafficChanged));
+      if (activeSelection && (isNewBucket || trafficChanged)) {
+        if (detailChartState.hover !== null || trafficChartState.hover !== null) {
+          if (activeSelection.type === 'edge') drawDetailChart();
+          if (byId('traffic-canvas')) drawTrafficChart();
+        } else renderDetailDrawer();
+      }
     } catch {
       if (ctrl.signal.aborted) return;
       failures++; attempted = true;
@@ -2720,8 +2834,8 @@
       setConnection('error', '连接中断', '无法读取 Netdata。' + (lastUpdate ? '保留上次数据。' : '') + sec + ' 秒后自动重试。');
       renderAll();
     } finally {
-      liveRequest = null; updateButtons();
-      const delay = restart ? 0 : failures ? Math.min(30000, PERIOD * 2 ** Math.min(failures - 1, 3)) : PERIOD;
+      liveRequest = null; manualRefresh = false; updateButtons();
+      const delay = restart ? 0 : failures ? Math.min(30000, SAMPLE_MS * 2 ** Math.min(failures - 1, 3)) : PERIOD;
       restart = false; schedule(delay);
     }
   }
@@ -3157,12 +3271,13 @@
     detailChartState.hover = null;
     trafficChartState.hover = null;
     stopHistory(); nextHistory = 0;
-    historyPhase = (standalone && !demoMode) || !navigator.onLine ? 'error' : histories.has(range) ? 'ready' : 'loading';
+    histories.clear();
+    historyPhase = (standalone && !demoMode) || !navigator.onLine ? 'error' : 'loading';
     byId('share-status').textContent = '';
     renderAll(); updateButtons();
     void updateHistory(true);
   });
-  refreshBtn.onclick = () => { nextHistory = 0; void update(); };
+  refreshBtn.onclick = () => { manualRefresh = true; nextHistory = 0; void update(); };
   shareBtn.onclick = downloadSnapshot;
   window.addEventListener('keydown', ev => { if (ev.key === 'Escape') { closeDrawers(); closeCanvasPop(); } });
   window.addEventListener('offline', () => { if (!standalone && !demoMode) offline(); });
