@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#080d14">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Netdata 链路拓扑监控</title>
 <style>
   :root {
@@ -634,7 +636,7 @@
     ]
   };
   /*__DEFAULT_CONFIG_END__*/
-  const PERIOD = 1000, SAMPLE_MS = 5000, TIMEOUT = 8000, RECENT_SECONDS = 300;
+  const PERIOD = 1000, RETRY_BASE_MS = 5000, HISTORY_STEP_S = 5, TIMEOUT = 8000, RECENT_SECONDS = 300;
   const TCP_METRICS = ['rtt','probe','failure'];
   const standalone = location.protocol === 'file:';
   const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit'});
@@ -668,7 +670,12 @@
     return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
+  const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+  const SAFE_ROLES = new Set(['user', 'entry', 'relay', 'exit']);
+  const cleanText = (v, maxLen = 80) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
+
   function decodeConfigHash(str) {
+    if (typeof str !== 'string' || !str.length || str.length > 32768) throw new Error('cfg too large');
     const pad = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
     const bin = atob(pad);
     const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
@@ -676,14 +683,51 @@
   }
 
   function normalizeConfig(parsed) {
-    if (!parsed || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
-    return {
-      version: 2,
-      settings: {...DEFAULT_CONFIG.settings, ...(parsed.settings || {})},
-      nodes: parsed.nodes,
-      edges: parsed.edges,
-      hiddenProbes: Array.isArray(parsed.hiddenProbes) ? parsed.hiddenProbes : []
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
+    const rawSet = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : {};
+    const settings = {
+      autoDiscover: typeof rawSet.autoDiscover === 'boolean' ? rawSet.autoDiscover : DEFAULT_CONFIG.settings.autoDiscover,
+      autoHideRemoved: typeof rawSet.autoHideRemoved === 'boolean' ? rawSet.autoHideRemoved : DEFAULT_CONFIG.settings.autoHideRemoved,
+      showList: typeof rawSet.showList === 'boolean' ? rawSet.showList : DEFAULT_CONFIG.settings.showList,
+      edgeStyle: rawSet.edgeStyle === 'ortho' ? 'ortho' : 'curve',
+      showRouteTag: typeof rawSet.showRouteTag === 'boolean' ? rawSet.showRouteTag : DEFAULT_CONFIG.settings.showRouteTag
     };
+    const seenNodeIds = new Set(), nodes = [];
+    for (const n of parsed.nodes.slice(0, 64)) {
+      if (!n || typeof n !== 'object') continue;
+      const id = cleanText(n.id, 64);
+      if (!SAFE_ID_RE.test(id) || seenNodeIds.has(id)) continue;
+      seenNodeIds.add(id);
+      const item = {
+        id, name: cleanText(n.name, 48) || id,
+        flag: Object.prototype.hasOwnProperty.call(FLAGS, n.flag) ? n.flag : 'OTHER',
+        role: SAFE_ROLES.has(n.role) ? n.role : 'exit',
+        subtitle: cleanText(n.subtitle, 80)
+      };
+      const th = cleanText(n.trafficHost, 64);
+      if (th) item.trafficHost = th;
+      if (Number.isFinite(n.x)) item.x = Math.max(-4000, Math.min(8000, Math.round(n.x)));
+      if (Number.isFinite(n.y)) item.y = Math.max(-4000, Math.min(8000, Math.round(n.y)));
+      nodes.push(item);
+    }
+    const seenEdgeIds = new Set(), edges = [];
+    for (const e of parsed.edges.slice(0, 128)) {
+      if (!e || typeof e !== 'object') continue;
+      const id = cleanText(e.id, 64), from = cleanText(e.from, 64), to = cleanText(e.to, 64);
+      if (!SAFE_ID_RE.test(id) || !SAFE_ID_RE.test(from) || !SAFE_ID_RE.test(to) || seenEdgeIds.has(id)) continue;
+      seenEdgeIds.add(id);
+      const item = {id, from, to};
+      const pk = cleanText(e.probeKey, 64);
+      if (pk && SAFE_ID_RE.test(pk)) item.probeKey = pk;
+      const im = cleanText(e.ipMask, 80); if (im) item.ipMask = im;
+      const th = cleanText(e.trafficHost, 64); if (th) item.trafficHost = th;
+      const tk = cleanText(e.trafficKey, 96); if (tk) item.trafficKey = tk;
+      edges.push(item);
+    }
+    const hiddenProbes = Array.isArray(parsed.hiddenProbes)
+      ? parsed.hiddenProbes.slice(0, 128).map(k => cleanText(k, 64)).filter(k => SAFE_ID_RE.test(k))
+      : [];
+    return {version: 2, settings, nodes, edges, hiddenProbes};
   }
 
   function loadConfig() {
@@ -705,7 +749,10 @@
 
   function exportBakedHtml() {
     const markerRe = /\/\*__DEFAULT_CONFIG_START__\*\/[\s\S]*?\/\*__DEFAULT_CONFIG_END__\*\//;
-    const bakedCfg = '/*__DEFAULT_CONFIG_START__*/\n  const DEFAULT_CONFIG = ' + JSON.stringify(config, null, 2).replace(/\n/g, '\n  ') + ';\n  /*__DEFAULT_CONFIG_END__*/';
+    const safeJson = JSON.stringify(normalizeConfig(config) || DEFAULT_CONFIG, null, 2)
+      .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
+      .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    const bakedCfg = '/*__DEFAULT_CONFIG_START__*/\n  const DEFAULT_CONFIG = ' + safeJson.replace(/\n/g, '\n  ') + ';\n  /*__DEFAULT_CONFIG_END__*/';
     const nextHtml = INITIAL_HTML.replace(markerRe, () => bakedCfg);
     const blob = new Blob([nextHtml], {type:'text/html;charset=utf-8'});
     const url = URL.createObjectURL(blob);
@@ -1146,9 +1193,8 @@
     if (!Array.isArray(labels) || labels[0] !== 'time' || !Array.isArray(data)) {
       throw new Error('Netdata 响应格式不完整');
     }
-    if (data.length && json.view?.update_every && json.view.update_every !== 5) {
-      throw new Error('采样粒度不符');
-    }
+    const rawStep = Number(json.view?.update_every);
+    const stepMs = Number.isFinite(rawStep) && rawStep > 0 ? rawStep * 1000 : null;
     const rows = data.filter(row => Array.isArray(row) && Number.isFinite(row[0]))
       .sort((a, b) => a[0] - b[0]);
     if (data.length && !rows.length) throw new Error('Netdata 缺少采样时间');
@@ -1178,12 +1224,12 @@
         const status = ['success','timeout','failed'].find(dim => read(row, dim) > .5) ?? null;
         const value = status === 'success' ? read(row, 'latency') : null;
         const sent = readCell(row[sentCol]), recv = readCell(row[recvCol]);
-        const hasPkt = Number.isSafeInteger(sent) && Number.isSafeInteger(recv) && sent > 0 && recv <= sent;
-        return {time:row[0] * 1000, value, status, sent:hasPkt ? sent : 0, lost:hasPkt ? sent - recv : 0};
+        const hasPkt = sent !== null && recv !== null && sent > 0 && recv >= 0 && recv <= sent + 1e-6;
+        return {time:row[0] * 1000, value, status, sent:hasPkt ? sent : 0, lost:hasPkt ? Math.max(0, sent - recv) : 0};
       });
     }
     return {
-      series, discovered: foundKeys, hostMap, icmpOnlyKeys,
+      series, discovered: foundKeys, hostMap, icmpOnlyKeys, stepMs,
       start: rows.length ? rows[0][0] * 1000 : null,
       end: rows.length ? rows.at(-1)[0] * 1000 : null
     };
@@ -1198,7 +1244,7 @@
     try {
       const params = new URLSearchParams({
         contexts:'portcheck.status|portcheck.latency|ping.host_packets',
-        after:String(-seconds), points:String(seconds / 5),
+        after:String(-seconds), points:String(seconds <= RECENT_SECONDS ? seconds : Math.max(60, Math.round(seconds / HISTORY_STEP_S))),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
       const response = await fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'});
@@ -1207,7 +1253,7 @@
       if (parsed.icmpOnlyKeys?.length) {
         try {
           const rp = new URLSearchParams({
-            contexts:'ping.host_rtt', after:String(-seconds), points:String(seconds / 5),
+            contexts:'ping.host_rtt', after:String(-seconds), points:String(seconds <= RECENT_SECONDS ? seconds : Math.max(60, Math.round(seconds / HISTORY_STEP_S))),
             group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
           });
           const rRes = await fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'});
@@ -1285,7 +1331,7 @@
       series[key] = bins.map(p => ({time:p.time, value:p.count ? p.sum / p.count : null}));
       totals[key] = total;
     }
-    histories.set(selected, {start, end, series, totals, raw});
+    histories.set(selected, {start, end, series, totals, raw, stepMs: snapshot.stepMs ?? histories.get(selected)?.stepMs ?? null});
   }
 
   function metricLevel(key, value) {
@@ -2371,7 +2417,7 @@
       host.innerHTML = formHtml + '<div class="ed-list" style="margin-top:10px">' + allNodes.map((n, idx) => `
         <div class="ed-item">
           <div class="ed-item-main">
-            <div class="ed-item-title">${flagSvgHtml(n.flag, 16, 11)} ${esc(n.name)} <span class="ed-tag ${n.role}">${ROLE_LABELS[n.role] || n.role}</span>${n.auto ? '<span class="ed-tag auto">自动发现</span>' : ''}</div>
+            <div class="ed-item-title">${flagSvgHtml(n.flag, 16, 11)} ${esc(n.name)} <span class="ed-tag ${esc(n.role)}">${esc(ROLE_LABELS[n.role] || n.role)}</span>${n.auto ? '<span class="ed-tag auto">自动发现</span>' : ''}</div>
             <div class="ed-item-sub">${esc(n.subtitle || '无备注')}</div>
           </div>
           <div style="display:flex;gap:4px">
@@ -2385,7 +2431,7 @@
     }
     if (editorTab === 'edges') {
       const {allNodes, allEdges} = getActiveGraph();
-      const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)} (${ROLE_LABELS[n.role] || n.role})</option>`).join('');
+      const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)} (${esc(ROLE_LABELS[n.role] || n.role)})</option>`).join('');
       const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}"${k === 'CN' ? ' selected' : ''}>${esc(v.name)} (${k})</option>`).join('');
       const managedMap = new Map(probeMgr.probes.map(p => [p.key, p]));
       const probeEdges = (config.settings.autoHideRemoved && hasLiveDiscovery ? getActiveGraph().edges : allEdges).filter(e => e.probeKey);
@@ -2423,7 +2469,7 @@
         <div style="font-size:.85rem;font-weight:600">后端探针管理（让入口机 Ping / TCP 测延迟）</div>
         <div style="font-size:.74rem;color:var(--muted)">输入管理口令连接服务端 <code>/api/probes</code>，即可像探针一样填地址直接增删实时延迟监控（纯延迟，不含速度）。</div>
         <form id="mgr-connect-form" style="display:flex;gap:6px">
-          <input type="password" name="token" value="${esc(probeMgr.token)}" placeholder="输入管理口令 (Admin Token)" style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#09101b;font-size:.8rem">
+          <input type="password" name="token" value="" autocomplete="off" spellcheck="false" placeholder="输入管理口令 (Admin Token)" style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#09101b;font-size:.8rem">
           <button type="submit" class="btn btn-primary btn-xs">${probeMgr.status === 'loading' ? '连接中…' : '连接'}</button>
         </form>
         ${probeMgr.msg ? `<div class="meta-line" style="font-size:.74rem;color:${probeMgr.status === 'auth_error' ? 'var(--bad)' : 'var(--warn)'}">${esc(probeMgr.msg)}</div>` : ''}
@@ -2766,13 +2812,13 @@
       void fetchTrafficHistory(selected, ctrl.signal).then(() => { if (activeSelection) renderDetailDrawer(); });
       if (ctrl.signal.aborted || selected !== range) return;
       recordHistory(selected, result, true);
-      if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + SAMPLE_MS) {
+      if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + Math.max(result.stepMs || 5000, latestSnapshot.stepMs || 5000, 5000)) {
         recordHistory(selected, latestSnapshot);
       }
       historyPhase = 'ready'; nextHistory = Infinity;
     } catch {
       if (ctrl.signal.aborted || selected !== range) return;
-      historyPhase = 'error'; nextHistory = Date.now() + SAMPLE_MS;
+      historyPhase = 'error'; nextHistory = Date.now() + RETRY_BASE_MS;
     } finally {
       if (historyRequest === ctrl) { historyRequest = null; updateButtons(); renderAll(); }
     }
@@ -2805,7 +2851,7 @@
       const isNewBucket = result.end !== null && result.end !== lastLiveEnd;
       if (isNewBucket) lastLiveEnd = result.end;
       if (history && isNewBucket) {
-        if (result.start > history.end + SAMPLE_MS) { nextHistory = 0; void updateHistory(); }
+        if (result.start > history.end + Math.max(result.stepMs || 5000, history.stepMs || 5000, 5000)) { nextHistory = 0; void updateHistory(); }
         else recordHistory(range, result);
       }
       if (fresh) {
@@ -2835,7 +2881,7 @@
       renderAll();
     } finally {
       liveRequest = null; manualRefresh = false; updateButtons();
-      const delay = restart ? 0 : failures ? Math.min(30000, SAMPLE_MS * 2 ** Math.min(failures - 1, 3)) : PERIOD;
+      const delay = restart ? 0 : failures ? Math.min(30000, RETRY_BASE_MS * 2 ** Math.min(failures - 1, 3)) : PERIOD;
       restart = false; schedule(delay);
     }
   }
