@@ -7,7 +7,7 @@
 - **Chart ID**: `tunnel.<tunnel_name>`（例如 `tunnel.link-hk`、`tunnel.link-sg`）
 - **Dimensions**: `in`（入站）和 `out`（出站），均为正数
 - **Units**: `kilobits/s`
-- **Multi-host streaming**: 通过 Netdata Parent-Child 串流汇聚到主节点后，`/api/v3/data?contexts=tunnel.traffic&group_by=instance,dimension&...` 会自动附带 `nodes`（GUID → 主机名映射）与 `in,tunnel.<name>@<guid>` / `out,tunnel.<name>@<guid>` 标签。
+- **Multi-host streaming**: 通过 Netdata Parent-Child 串流汇聚到主节点后，`/api/v3/data?contexts=tunnel.traffic&group_by=instance,dimension&...` 会在 `summary.nodes`（数组 `{mg, nm}`）与 `view.dimensions.names` 中提供机器 GUID 到主机名的映射，前端自动解析并与节点/连线匹配。
 
 ## 常见采集方式（端口转发场景，如 Realm / Gost / Haproxy）
 1. 在入口机建立独立的只计数 `nftables` 表（例如 `table inet tunnel_acct`，默认 `policy accept`，不干扰现有转发规则）：

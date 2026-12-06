@@ -101,15 +101,16 @@ function buildNetdataJson(seconds, contexts) {
 function buildTrafficJson(seconds) {
   const count = Math.min(120, Math.max(3, Math.floor(seconds / 10)));
   const nowSec = Math.floor(Date.now() / 10000) * 10;
-  const nodes = {
-    '11111111-1111-4111-8111-111111111111': 'relay-hk1',
-    '22222222-2222-4222-8222-222222222222': 'entry-b',
-    '33333333-3333-4333-8333-333333333333': 'entry-c',
-    '44444444-4444-4444-8444-444444444444': 'entry-a'
-  };
-  const labels = ['time'];
-  for (const guid of Object.keys(nodes)) {
-    labels.push(`in,tunnel.link-alt@${guid}`, `out,tunnel.link-alt@${guid}`, `in,tunnel.link-main@${guid}`, `out,tunnel.link-main@${guid}`);
+  const sumNodes = [
+    {mg:'11111111-1111-4111-8111-111111111111', nm:'relay-hk1'},
+    {mg:'22222222-2222-4222-8222-222222222222', nm:'entry-b'},
+    {mg:'33333333-3333-4333-8333-333333333333', nm:'entry-c'},
+    {mg:'44444444-4444-4444-8444-444444444444', nm:'entry-a'}
+  ];
+  const labels = ['time'], dimNames = ['time'];
+  for (const n of sumNodes) {
+    labels.push(`in,tunnel.link-alt@${n.mg}`, `out,tunnel.link-alt@${n.mg}`, `in,tunnel.link-main@${n.mg}`, `out,tunnel.link-main@${n.mg}`);
+    dimNames.push(`in,tunnel.link-alt@${n.nm}`, `out,tunnel.link-alt@${n.nm}`, `in,tunnel.link-main@${n.nm}`, `out,tunnel.link-main@${n.nm}`);
   }
   const data = [];
   for (let i = 0; i < count; i++) {
@@ -123,7 +124,12 @@ function buildTrafficJson(seconds) {
       [22, 0, 0], [30, 0, 0], [240 + w * 2, 0, 0], [410 + w * 3, 0, 0]
     ]);
   }
-  return {view:{title:'tunnel traffic', update_every:10, units:'kilobits/s'}, nodes, result:{labels, data}};
+  return {
+    api: 3,
+    summary: {nodes: sumNodes},
+    view: {title:'tunnel traffic', update_every:10, units:'kilobits/s', dimensions:{names: dimNames}},
+    result: {labels, data}
+  };
 }
 
 http.createServer((req, res) => {

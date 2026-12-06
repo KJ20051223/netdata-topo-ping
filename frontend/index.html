@@ -358,12 +358,14 @@
   .plot { position: relative; }
   .plot canvas { display: block; width: 100%; height: 188px; }
   .plot[data-ready="true"] { cursor: crosshair; }
+  .plot[data-ready="true"] canvas { touch-action: none; }
   .plot-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: .82rem; pointer-events: none; }
   .tooltip {
     position: absolute; top: 8px; left: 0; z-index: 2; pointer-events: none;
-    padding: 5px 9px; border-radius: 7px; background: #09101a;
+    padding: 5px 9px; border-radius: 7px; background: rgba(9, 16, 26, 0.96);
     border: 1px solid var(--line-strong); color: var(--fg);
-    font: .74rem/1.4 var(--mono); white-space: nowrap;
+    font: .73rem/1.4 var(--mono); white-space: nowrap; max-width: calc(100% - 8px);
+    overflow: hidden; text-overflow: ellipsis;
   }
   .chart-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(100, 130, 168, 0.16); }
   .chart-stats div { font-size: .72rem; color: var(--dim); }
@@ -992,10 +994,31 @@
     return null;
   }
 
+  function extractNodesMap(json) {
+    const map = {};
+    if (json?.nodes && typeof json.nodes === 'object' && !Array.isArray(json.nodes)) {
+      Object.assign(map, json.nodes);
+    }
+    if (Array.isArray(json?.summary?.nodes)) {
+      for (const n of json.summary.nodes) {
+        if (n && n.mg && n.nm) map[String(n.mg)] = String(n.nm);
+      }
+    }
+    const labels = json?.result?.labels, names = json?.view?.dimensions?.names;
+    if (Array.isArray(labels) && Array.isArray(names)) {
+      for (let i = 0; i < Math.min(labels.length, names.length); i++) {
+        const ml = String(labels[i] || '').match(/@([^@]+)$/);
+        const mn = String(names[i] || '').match(/@([^@]+)$/);
+        if (ml && mn && !map[ml[1]]) map[ml[1]] = mn[1];
+      }
+    }
+    return map;
+  }
+
   function parseTrafficJson(json) {
     const {labels, data} = json?.result ?? {};
     if (!Array.isArray(labels) || !Array.isArray(data)) return null;
-    const nodesMap = json?.nodes || {};
+    const nodesMap = extractNodesMap(json);
     const rows = data.filter(r => Array.isArray(r) && Number.isFinite(r[0])).sort((a, b) => a[0] - b[0]);
     const pairs = new Map();
     labels.forEach((lbl, idx) => {
@@ -1063,6 +1086,57 @@
     } catch {}
   }
 
+  function resolveEdgeTraffic(edgeOrList, fromNode, toNode) {
+    if (fromNode?.role === 'user') return null;
+    const list = Array.isArray(edgeOrList) ? edgeOrList : [edgeOrList];
+    const explicitKey = list.map(e => e?.trafficKey).find(Boolean);
+    if (explicitKey && trafficState.live.has(explicitKey)) {
+      const tr = trafficState.live.get(explicitKey);
+      const h = trafficState.byHost.get(tr.host);
+      const choices = h && h.items.length > 1
+        ? [{key:'ALL@' + tr.host, label:'全部合计'}, ...h.items.map(t => ({key:t.id, label:t.tunnel}))]
+        : [{key:tr.id, label:tr.tunnel}];
+      return {key:tr.id, label:tr.tunnel, host:tr.host, inKbps:tr.inKbps, outKbps:tr.outKbps, totalKbps:tr.totalKbps, choices};
+    }
+    const explicitHost = list.map(e => e?.trafficHost).find(Boolean);
+    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null) || matchNodeHostName(fromNode) || matchNodeHostName(toNode);
+    const agg = host ? trafficState.byHost.get(host) : null;
+    if (!agg || !agg.items.length) return null;
+    const choices = agg.items.length > 1
+      ? [{key:'ALL@' + host, label:'全部合计'}, ...agg.items.map(t => ({key:t.id, label:t.tunnel}))]
+      : [{key:agg.items[0].id, label:agg.items[0].tunnel}];
+    const defKey = agg.items.length === 1 ? agg.items[0].id : ('ALL@' + host);
+    return {key:defKey, label:agg.items.length === 1 ? agg.items[0].tunnel : '全部隧道', host, inKbps:agg.inKbps, outKbps:agg.outKbps, totalKbps:agg.totalKbps, choices};
+  }
+
+  function getTrafficSeries(trafficKey) {
+    if (!trafficKey) return [];
+    if (trafficKey.startsWith('ALL@')) {
+      const host = trafficKey.slice(4);
+      const byTime = new Map();
+      for (const item of trafficState.history.values()) {
+        if (item.host !== host) continue;
+        for (const p of item.series) {
+          const cur = byTime.get(p.time) || {time:p.time, inV:0, outV:0};
+          cur.inV += p.inV; cur.outV += p.outV;
+          byTime.set(p.time, cur);
+        }
+      }
+      return [...byTime.values()].sort((a, b) => a.time - b.time);
+    }
+    return trafficState.history.get(trafficKey)?.series || [];
+  }
+
+  function getTrafficLiveStats(trafficKey) {
+    if (!trafficKey) return null;
+    if (trafficKey.startsWith('ALL@')) {
+      const h = trafficState.byHost.get(trafficKey.slice(4));
+      return h ? {label:'全部合计', inKbps:h.inKbps, outKbps:h.outKbps, totalKbps:h.totalKbps} : null;
+    }
+    const t = trafficState.live.get(trafficKey);
+    return t ? {label:t.tunnel, inKbps:t.inKbps, outKbps:t.outKbps, totalKbps:t.totalKbps} : null;
+  }
+
   function parseData(json) {
     const {labels, data} = json?.result ?? {};
     if (!Array.isArray(labels) || labels[0] !== 'time' || !Array.isArray(data)) {
@@ -1074,7 +1148,7 @@
     const rows = data.filter(row => Array.isArray(row) && Number.isFinite(row[0]))
       .sort((a, b) => a[0] - b[0]);
     if (data.length && !rows.length) throw new Error('Netdata 缺少采样时间');
-    const {found: foundKeys, hostMap} = discoverKeysFromLabels(labels, json?.nodes);
+    const {found: foundKeys, hostMap} = discoverKeysFromLabels(labels, extractNodesMap(json));
     const allKeys = new Set([...foundKeys, ...getTrackedProbeKeys()]);
     const series = {};
     const icmpOnlyKeys = [];
@@ -1552,8 +1626,7 @@
       const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
       const labelColor = m.stale ? '#6f849e' : m.state === 'bad' ? '#fda4af' : m.state === 'warn' ? '#fcd34d' : m.state === 'good' ? '#6ee7b7' : '#9eb1c7';
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
-      const boundTrafficKey = !isUserEdge ? g.items.map(e => e.trafficKey).find(Boolean) : null;
-      const edgeTraffic = boundTrafficKey ? trafficState.live.get(boundTrafficKey) : null;
+      const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
       const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
       const fromName = nodeMap.get(g.from)?.name || g.from;
       const toName = nodeMap.get(g.to)?.name || g.to;
@@ -1663,6 +1736,34 @@
     if (activeSelection) renderDetailDrawer();
   }
   let detailChartState = {hover: null, geometry: null, key: null};
+  let trafficChartState = {hover: null, geometry: null, key: null};
+
+  function renderTrafficCardHtml(trInfo, selectedKey) {
+    if (!trInfo) return '';
+    const activeKey = trInfo.choices.some(c => c.key === selectedKey) ? selectedKey : trInfo.key;
+    const live = getTrafficLiveStats(activeKey) || trInfo;
+    const tabs = trInfo.choices.length > 1
+      ? `<div class="probe-tabs" style="margin-bottom:10px">${trInfo.choices.map(c => `<button type="button" data-select-traffic="${esc(c.key)}" aria-pressed="${c.key === activeKey}">${esc(c.label)}</button>`).join('')}</div>`
+      : '';
+    return `<div class="chart-card">
+      <div class="chart-card-head">
+        <span style="font-size:.84rem;font-weight:600">实时隧道流量 · ${esc(trInfo.host)}</span>
+        <span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(live.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(live.outKbps))}</span></span>
+      </div>
+      ${tabs}
+      <div class="plot" id="traffic-plot" tabindex="0">
+        <canvas id="traffic-canvas" style="height:152px"></canvas>
+        <p class="plot-msg" id="traffic-plot-msg">正在读取流量走势…</p>
+        <div class="tooltip" id="traffic-tooltip" hidden></div>
+      </div>
+      <div class="chart-stats">
+        <div>入站均值<b id="tr-in-mean">—</b></div>
+        <div>入站峰值<b id="tr-in-peak">—</b></div>
+        <div>出站均值<b id="tr-out-mean">—</b></div>
+        <div>出站峰值<b id="tr-out-peak">—</b></div>
+      </div>
+    </div>`;
+  }
 
   function closeDrawers() {
     activeSelection = null;
@@ -1676,8 +1777,9 @@
 
   function openEdgeDetail(pairId, preferredProbeKey) {
     byId('editor-drawer').classList.remove('open');
-    activeSelection = {type:'edge', id:pairId, probeKey:preferredProbeKey || null};
+    activeSelection = {type:'edge', id:pairId, probeKey:preferredProbeKey || null, trafficKey:null};
     detailChartState.hover = null;
+    trafficChartState.hover = null;
     byId('detail-drawer').classList.add('open');
     byId('detail-drawer').setAttribute('aria-hidden', 'false');
     byId('backdrop').classList.add('open');
@@ -1687,7 +1789,8 @@
 
   function openNodeDetail(nodeId) {
     byId('editor-drawer').classList.remove('open');
-    activeSelection = {type:'node', id:nodeId};
+    activeSelection = {type:'node', id:nodeId, trafficKey:null};
+    trafficChartState.hover = null;
     byId('detail-drawer').classList.add('open');
     byId('detail-drawer').setAttribute('aria-hidden', 'false');
     byId('backdrop').classList.add('open');
@@ -1726,10 +1829,25 @@
       };
       const hName = matchNodeHostName(node);
       const hTr = hName ? trafficState.byHost.get(hName) : null;
-      const trafficSection = hTr ? `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">实时隧道流量 · ${esc(hName)}（合计 ${esc(formatRate(hTr.totalKbps))}）</div><div class="ed-list">` +
-        hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('') + '</div></div>' : '';
+      const nodeTrInfo = hTr ? {
+        key: hTr.items.length === 1 ? hTr.items[0].id : ('ALL@' + hName),
+        host: hName, inKbps: hTr.inKbps, outKbps: hTr.outKbps, totalKbps: hTr.totalKbps,
+        choices: hTr.items.length > 1 ? [{key:'ALL@' + hName, label:'全部合计'}, ...hTr.items.map(t => ({key:t.id, label:t.tunnel}))] : [{key:hTr.items[0].id, label:hTr.items[0].tunnel}]
+      } : null;
+      const activeTKey = nodeTrInfo ? (nodeTrInfo.choices.some(c => c.key === activeSelection.trafficKey) ? activeSelection.trafficKey : nodeTrInfo.key) : null;
+      const trafficSection = nodeTrInfo
+        ? renderTrafficCardHtml(nodeTrInfo, activeTKey) +
+          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
+        : '';
       body.innerHTML = trafficSection + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
         (!incoming.length && !outgoing.length && !trafficSection ? '<div class="notice">此节点暂无连接的探测链路，可点击右上角「编辑」添加连线。</div>' : '');
+      if (activeTKey) {
+        trafficChartState.key = activeTKey;
+        bindTrafficChartEvents();
+        if (trafficState.range !== range || !trafficState.history.size) void fetchTrafficHistory(range).then(() => drawTrafficChart());
+        drawTrafficChart();
+      }
+      body.scrollTop = prevScroll;
       return;
     }
 
@@ -1782,25 +1900,20 @@
           <div>峰值<b id="stat-peak">—</b></div>
         </div>
       </div>` + (() => {
-        if (from?.role === 'user' || !currentEdge.trafficKey) return '';
-        const tr = trafficState.live.get(currentEdge.trafficKey);
-        if (!tr) return '';
-        return `<div class="chart-card">
-          <div class="chart-card-head">
-            <span style="font-size:.84rem;font-weight:600">隧道实时流量 · ${esc(tr.tunnel)}</span>
-            <span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(tr.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(tr.outKbps))}</span></span>
-          </div>
-          <div class="plot"><canvas id="traffic-canvas" style="height:126px"></canvas></div>
-        </div>`;
+        const trInfo = resolveEdgeTraffic(currentEdge, from, to);
+        return renderTrafficCardHtml(trInfo, activeSelection.trafficKey);
       })();
     detailChartState.key = currentEdge.probeKey;
     bindDetailChartEvents();
     drawDetailChart();
-    if (from?.role !== 'user' && currentEdge.trafficKey) {
-      if (trafficState.range !== range || !trafficState.history.has(currentEdge.trafficKey)) {
-        void fetchTrafficHistory(range).then(() => drawTrafficChart(currentEdge.trafficKey));
+    const edgeTrInfo = resolveEdgeTraffic(currentEdge, from, to);
+    if (edgeTrInfo) {
+      trafficChartState.key = edgeTrInfo.choices.some(c => c.key === activeSelection.trafficKey) ? activeSelection.trafficKey : edgeTrInfo.key;
+      bindTrafficChartEvents();
+      if (trafficState.range !== range || !trafficState.history.size) {
+        void fetchTrafficHistory(range).then(() => drawTrafficChart());
       }
-      drawTrafficChart(currentEdge.trafficKey);
+      drawTrafficChart();
     }
     body.scrollTop = prevScroll;
   }
@@ -1895,57 +2008,114 @@
     tip.style.left = Math.max(0, Math.min(w - tw, px + 10 + tw <= w ? px + 10 : px - tw - 10)) + 'px';
   }
 
-  function drawTrafficChart(trafficKey) {
-    const canvas = byId('traffic-canvas');
-    if (!canvas) return;
-    const item = trafficState.history.get(trafficKey);
-    const pts = item?.series || [];
+  function drawTrafficChart() {
+    const canvas = byId('traffic-canvas'), plot = byId('traffic-plot'), msg = byId('traffic-plot-msg'), tip = byId('traffic-tooltip');
+    if (!canvas || !plot) return;
+    const pts = getTrafficSeries(trafficChartState.key);
     const ctx = canvas.getContext('2d');
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+    const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
+    ctx.setTransform(cw / w, 0, 0, ch / h, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    if (!pts.length) {
-      ctx.fillStyle = '#6f849e'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('正在读取流量走势…', w / 2, h / 2); return;
+
+    const ready = pts.length > 0;
+    plot.dataset.ready = ready;
+    if (msg) { msg.hidden = ready; if (!ready) msg.textContent = '正在读取流量走势…'; }
+    if (tip) tip.hidden = true;
+    trafficChartState.geometry = null;
+    if (ready) {
+      const inMean = pts.reduce((s, p) => s + p.inV, 0) / pts.length;
+      const outMean = pts.reduce((s, p) => s + p.outV, 0) / pts.length;
+      const inPeak = Math.max(...pts.map(p => p.inV));
+      const outPeak = Math.max(...pts.map(p => p.outV));
+      byId('tr-in-mean').textContent = formatRate(inMean);
+      byId('tr-in-peak').textContent = formatRate(inPeak);
+      byId('tr-out-mean').textContent = formatRate(outMean);
+      byId('tr-out-peak').textContent = formatRate(outPeak);
     }
     const maxV = Math.max(10, ...pts.map(p => Math.max(p.inV, p.outV))) * 1.15;
-    const left = 66, right = w - 8, top = 12, bottom = h - 20;
-    const x = i => left + (right - left) * i / Math.max(1, pts.length - 1);
+    const left = 64, right = w - 8, top = 14, bottom = h - 22;
+    const t0 = pts[0]?.time ?? (Date.now() - range * 60000), t1 = pts.at(-1)?.time ?? Date.now();
+    const span = Math.max(1, t1 - t0);
+    const x = t => left + (right - left) * (t - t0) / span;
     const y = v => bottom - (bottom - top) * v / maxV;
     ctx.font = '10.5px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'middle';
     for (let i = 0; i <= 2; i++) {
       const val = maxV * i / 2, py = y(val);
-      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
-      ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(formatRate(val), left - 6, py);
+      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
+      if (ready) { ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(formatRate(val), left - 6, py); }
     }
-    const trace = (getV, color) => {
+    if (!ready) return;
+    for (let i = 0; i <= 2; i++) {
+      const t = t0 + span * i / 2;
+      ctx.fillStyle = '#7c93b0'; ctx.textAlign = ['left','center','right'][i];
+      ctx.fillText(clock.format(t), x(t), h - 8);
+    }
+    const drawArea = (getV, stroke, fillTop) => {
+      const g = ctx.createLinearGradient(0, top, 0, bottom);
+      g.addColorStop(0, fillTop); g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.beginPath();
-      pts.forEach((p, i) => i ? ctx.lineTo(x(i), y(getV(p))) : ctx.moveTo(x(i), y(getV(p))));
-      ctx.strokeStyle = color; ctx.lineWidth = 1.7; ctx.lineJoin = 'round'; ctx.stroke();
+      pts.forEach((p, i) => i ? ctx.lineTo(x(p.time), y(getV(p))) : ctx.moveTo(x(p.time), y(getV(p))));
+      ctx.strokeStyle = stroke; ctx.lineWidth = 1.75; ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.lineTo(x(pts.at(-1).time), bottom); ctx.lineTo(x(pts[0].time), bottom); ctx.closePath();
+      ctx.fillStyle = g; ctx.fill();
     };
-    trace(p => p.inV, '#6ee7b7');
-    trace(p => p.outV, '#7dd3fc');
+    drawArea(p => p.outV, '#7dd3fc', 'rgba(125, 211, 252, 0.16)');
+    drawArea(p => p.inV, '#6ee7b7', 'rgba(110, 231, 183, 0.18)');
+    trafficChartState.geometry = {data: pts, x};
+    if (trafficChartState.hover === null) return;
+    const idx = Math.min(pts.length - 1, Math.max(0, trafficChartState.hover)), pt = pts[idx], px = x(pt.time);
+    ctx.strokeStyle = 'rgba(158,177,199,0.55)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(px, y(pt.outV), 3.4, 0, Math.PI * 2); ctx.fillStyle = '#7dd3fc'; ctx.fill();
+    ctx.beginPath(); ctx.arc(px, y(pt.inV), 3.4, 0, Math.PI * 2); ctx.fillStyle = '#6ee7b7'; ctx.fill();
+    tip.textContent = `${chartTime.format(pt.time)} · ↓ ${formatRate(pt.inV)} · ↑ ${formatRate(pt.outV)}`;
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.max(4, Math.min(w - tw - 4, px + 10 + tw <= w ? px + 10 : px - tw - 10)) + 'px';
   }
 
-  function bindDetailChartEvents() {
-    const plot = byId('detail-plot'), canvas = byId('detail-canvas');
+  function bindChartScrub(plot, canvas, stateObj, drawFn) {
     if (!plot || !canvas) return;
-    const pick = ev => {
-      const g = detailChartState.geometry; if (!g) return;
-      const mx = ev.clientX - canvas.getBoundingClientRect().left;
-      detailChartState.hover = g.data.reduce((best, p, i) =>
+    let touching = false;
+    const pick = clientX => {
+      const g = stateObj.geometry; if (!g || !g.data.length) return;
+      const mx = clientX - canvas.getBoundingClientRect().left;
+      stateObj.hover = g.data.reduce((best, p, i) =>
         Math.abs(g.x(p.time) - mx) < Math.abs(g.x(g.data[best].time) - mx) ? i : best, 0);
-      drawDetailChart();
+      drawFn();
     };
-    const clear = () => { if (detailChartState.hover !== null) { detailChartState.hover = null; drawDetailChart(); } };
-    plot.onpointermove = ev => { if (ev.pointerType === 'mouse') pick(ev); };
+    const clear = () => { if (stateObj.hover !== null) { stateObj.hover = null; drawFn(); } };
+    plot.onpointerdown = ev => {
+      if (ev.pointerType !== 'mouse') { touching = true; try { plot.setPointerCapture(ev.pointerId); } catch {} }
+      pick(ev.clientX);
+    };
+    plot.onpointermove = ev => {
+      if (ev.pointerType === 'mouse' || touching) pick(ev.clientX);
+    };
+    plot.onpointerup = ev => { if (ev.pointerType !== 'mouse') touching = false; };
+    plot.onpointercancel = () => { touching = false; };
     plot.onpointerleave = ev => { if (ev.pointerType === 'mouse') clear(); };
-    plot.onclick = pick;
     plot.onblur = clear;
+    plot.onkeydown = ev => {
+      const g = stateObj.geometry;
+      if (!g || !g.data.length || !['ArrowLeft','ArrowRight','Home','End','Escape'].includes(ev.key)) return;
+      ev.preventDefault();
+      if (ev.key === 'Escape') return clear();
+      const last = g.data.length - 1;
+      stateObj.hover = ev.key === 'Home' ? 0 : ev.key === 'End' ? last :
+        stateObj.hover === null ? last : Math.max(0, Math.min(last, stateObj.hover + (ev.key === 'ArrowLeft' ? -1 : 1)));
+      drawFn();
+    };
   }
+
+  function bindDetailChartEvents() { bindChartScrub(byId('detail-plot'), byId('detail-canvas'), detailChartState, drawDetailChart); }
+  function bindTrafficChartEvents() { bindChartScrub(byId('traffic-plot'), byId('traffic-canvas'), trafficChartState, drawTrafficChart); }
   const probeMgr = {
     token: sessionStorage.getItem(TOKEN_KEY) || '',
     status: 'idle', msg: '', agents: [], probes: [], confirmDel: null
@@ -2351,7 +2521,8 @@
       const id = editingItem.data.id || ('e-' + Date.now().toString(36));
       promoteAutoEdge(id); promoteAutoNode(from); promoteAutoNode(to);
       const trafficKey = String(fd.get('trafficKey') || '').trim();
-      const payload = {id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(), ...(trafficKey ? {trafficKey} : {})};
+      const prevEdge = config.edges.find(e => e.id === id);
+      const payload = {id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(), ...(trafficKey ? {trafficKey} : {}), ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {})};
       const idx = config.edges.findIndex(e => e.id === id);
       if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);
       saveConfig(); editingItem = null;
@@ -2954,6 +3125,13 @@
   byId('detail-body').addEventListener('click', ev => {
     const jump = ev.target.closest('[data-jump-edge]');
     if (jump) return openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey);
+    const tTab = ev.target.closest('[data-select-traffic]');
+    if (tTab && activeSelection) {
+      activeSelection.trafficKey = tTab.dataset.selectTraffic;
+      trafficChartState.hover = null;
+      renderDetailDrawer();
+      return;
+    }
     const tab = ev.target.closest('[data-select-probe]');
     if (tab && activeSelection) {
       activeSelection.probeKey = tab.dataset.selectProbe;
@@ -2977,6 +3155,7 @@
     range = sel;
     rangeBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     detailChartState.hover = null;
+    trafficChartState.hover = null;
     stopHistory(); nextHistory = 0;
     historyPhase = (standalone && !demoMode) || !navigator.onLine ? 'error' : histories.has(range) ? 'ready' : 'loading';
     byId('share-status').textContent = '';
@@ -3000,6 +3179,7 @@
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
       if (activeSelection?.type === 'edge') drawDetailChart();
+      if (activeSelection && byId('traffic-canvas')) drawTrafficChart();
       fitView();
     }).observe(stage);
   }
