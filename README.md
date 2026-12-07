@@ -25,11 +25,11 @@
 
 ## 功能特性
 
-- **四层自适应拓扑画布**：支持 `用户（粉色虚线 · 仅延迟）→ 入口 → 中转 → 落地` 任意多跳 DAG 自动排版，支持跨列连线弧线绕行、平滑流线/直角折线切换、悬停全链路联动追踪与端到端累计延迟计算。
+- **四层自适应拓扑画布**：支持 `用户（粉色虚线 · 仅延迟）→ 入口 → 中转 → 落地` 任意多跳 DAG 自动排版，支持跨列连线弧线绕行、平滑流线/直角折线切换、**多入口/多落地逐条路径延迟明细**（悬停或点击节点在画布下方无遮挡列出所有端到端路线与逐跳延迟拆分），并针对手机竖屏、平板与 2K/4K 超大屏做了全套响应式适配。
 - **画布直接拖拽编辑**：开启「画布拖拽编辑」即可拖动节点调位置（12px 网格吸附）、拖右侧蓝点连线、点击连线 `✂ 剪断连线` 或绑定单隧道流量、点击/右键节点就地改名与换国旗，一键「自动对齐排版」。
 - **零配置自动适配新环境**：自动发现 Netdata 中的 `portcheck_*` 与 `ping_*` 探测及 `nodes` 主机名，后端新增/删除探测自动同步增删节点；部署到全新 Netdata 环境时自动清空示例预设并按当前环境生成拓扑。
 - **详细探测与双向流量走势**：点击任意节点或连线滑出详情抽屉，展示近 60 秒平均延迟、TCP 失败率、ICMP 丢包率、可交互 Canvas 历史延迟曲线（30m / 1h / 6h，含均值/最低/P95/峰值）及可选 `tunnel.traffic` 双向流量曲线。
-- **无后端一键固化发布**：编辑满意后可直接导出固化了最新配置的 `index.html` 覆盖上线，或生成 `#cfg=` 配置分享链接、离线 HTML 快照。
+- **生产级公开展板安全加固**：支持 `/api/v3/data` 服务端透明脱敏（自动隐藏所有真实目标 IP、落地域名与业务端口）、管理员口令解锁后才显示「导出快照」与编辑功能、Nginx 固定白名单防缓存穿透、`ssl_reject_handshake` + Cloudflare 回源校验防源站泄露，以及 Netdata 原生端口 ACL + `nftables` 双保险。
 - **可选探针管理后端（`/api/probes`）**：输入管理口令后直接在网页新增 `仅 TCP（防禁 Ping）` / `TCP + ICMP` / `仅 ICMP` 探测，内置私网与 DNS 解析防 SSRF 校验、非破坏性 YAML 标记块写入及 `--sync` 换机一键迁移。
 ## 目录结构
 
@@ -43,11 +43,14 @@ netdata-topo-ping/
 │   ├── agents.example.json         # 入口机连接清单示例
 │   └── README.md                   # 后端 API 文档与安全机制
 ├── deploy/
-│   ├── nginx.example.conf          # 推荐 Nginx 反代配置（含 contexts 白名单）
+│   ├── nginx.example.conf               # 推荐 Nginx 反代配置（含白名单、微缓存、ssl_reject_handshake）
+│   ├── cloudflare-realip.sh             # 一键生成 Cloudflare 官方回源 IP 与防绕过配置
+│   ├── netdata-port-guard.nft.example   # 独立 nftables 规则：锁死 Netdata 端口仅本机与子机可连
 │   └── netdata/
-│       ├── portcheck.example.conf  # Netdata go.d/portcheck.conf 示例
-│       ├── ping.example.conf       # Netdata go.d/ping.conf 示例
-│       └── tunnel_traffic.md       # 可选：tunnel.traffic 单隧道流量上报规范
+│       ├── parent-acl.example.conf      # Netdata 主节点 [web] ACL 与子机 stream.conf 过滤模板
+│       ├── portcheck.example.conf       # Netdata go.d/portcheck.conf 示例
+│       ├── ping.example.conf            # Netdata go.d/ping.conf 示例
+│       └── tunnel_traffic.md            # 可选：tunnel.traffic 单隧道流量上报规范
 ├── demo/
 │   └── preview_server.js           # 零依赖本地演示服务器
 └── docs/
@@ -86,6 +89,16 @@ sudo bash install.sh
 ```bash
 python3 /opt/netdata-topo-api/probe_api.py --sync <agent_id>
 ```
+
+## 公开展示安全加固（推荐）
+
+如需将监控页公开发布给他人浏览，建议完整启用以下防护层（对应模板均在 `deploy/` 中）：
+
+1. **API 透明脱敏（防 F12 泄露目标 IP / 落地域名 / 业务端口）**：将 `/api/v3/data` 经由 `backend/probe_api.py` 转发，自动清空 `summary.labels` 并把所有 `portcheck` 端口重写为 `port_0`、`ping` 目标重写为 `_target`，同时清洗 `/api/probes/meta` 与拓扑 `ipMask`。
+2. **游客权限隔离**：未解锁「🔒 管理员」时隐藏并拦截「导出快照」、画布编辑与全部 `/api/probes` 写接口（服务端使用 `hmac.compare_digest` 校验 Bearer Token）；如需同时对游客隐藏实时带宽，可在 `probe_api.py` 将 `"tunnel.traffic"` 移入 `ALLOWED_ADMIN_CONTEXTS`。
+3. **锁死 Netdata 原生端口（防绕过 Nginx 直扫面板）**：参考 `deploy/netdata/parent-acl.example.conf` 配置 `allow dashboard from = localhost`，并配合 `deploy/netdata-port-guard.nft.example` 在内核层仅放行本机与子机 IP（IPv4 + IPv6）。
+4. **防源站直连与伪造限速头**：如前端接入 Cloudflare，运行 `deploy/cloudflare-realip.sh` 生成官方回源 IP 段配置，开启 `default_server` 的 `ssl_reject_handshake on`（拒绝裸 IP 吐证书），并对非 CF 来源返回 `444`（80 端口保留 `/.well-known/acme-challenge/` 供 Certbot 自动续签）。
+5. **防缓存穿透与资源压降**：Nginx 与后端双层限定 `contexts`、`after`、`points` 固定白名单并采用规范化 `proxy_cache_key`（忽略随机查询参数）；在各子机 `stream.conf` 添加 `send charts matching = portcheck_* ping_* tunnel.*` 可大幅降低主节点 CPU 与带宽。
 
 ## License
 

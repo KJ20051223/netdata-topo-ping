@@ -1,0 +1,32 @@
+# Isolated nftables guard for Netdata parent port (IPv4 + IPv6)
+# Does NOT touch any other firewall / forwarding / Docker tables.
+# Replace 19999 with your Netdata port and 198.51.100.x with your child agent IPs.
+#
+# Install:
+#   sudo install -Dm644 netdata-port-guard.nft.example /etc/nftables.d/netdata-port-guard.nft
+#   sudo nft 'add table inet netdata_guard'
+#   sudo nft -f /etc/nftables.d/netdata-port-guard.nft
+#
+# Persist across reboots (/etc/systemd/system/netdata-port-guard.service):
+#   [Unit]
+#   Description=Restrict Netdata port to localhost and child agents
+#   After=network-pre.target
+#   Before=netdata.service
+#   [Service]
+#   Type=oneshot
+#   ExecStart=/bin/sh -c '/usr/sbin/nft "add table inet netdata_guard" && /usr/sbin/nft -f /etc/nftables.d/netdata-port-guard.nft'
+#   RemainAfterExit=yes
+#   [Install]
+#   WantedBy=multi-user.target
+
+table inet netdata_guard
+delete table inet netdata_guard
+table inet netdata_guard {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        tcp dport 19999 iifname "lo" accept
+        tcp dport 19999 ip saddr { 127.0.0.1, 198.51.100.10, 198.51.100.11 } accept
+        tcp dport 19999 ip6 saddr ::1 accept
+        tcp dport 19999 drop
+    }
+}
