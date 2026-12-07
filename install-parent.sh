@@ -30,10 +30,11 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 nginx curl ca-certificates >/dev/null
 if ! command -v netdata >/dev/null 2>&1; then
-  if apt-cache show netdata >/dev/null 2>&1; then
-    apt-get install -y -qq netdata >/dev/null
-  else
-    curl -fsSL https://get.netdata.cloud/kickstart.sh | bash -s -- --dont-wait --disable-telemetry --stable-channel
+  if ! apt-get install -y -qq netdata >/dev/null 2>&1; then
+    echo "  -> apt has no netdata candidate; installing via official Netdata kickstart..."
+    curl -fsSL https://get.netdata.cloud/kickstart.sh -o /tmp/netdata-kickstart.sh
+    bash /tmp/netdata-kickstart.sh --dont-wait --disable-telemetry --stable-channel </dev/null
+    rm -f /tmp/netdata-kickstart.sh
   fi
 fi
 
@@ -178,7 +179,7 @@ proxy_cache_path /var/cache/nginx/netdata_api levels=1:2 keys_zone=netdata_api:4
 limit_req_zone $binary_remote_addr zone=api_data_rl:4m rate=12r/s;
 limit_req_zone $binary_remote_addr zone=api_probes_rl:4m rate=2r/s;
 EOF
-mkdir -p /var/cache/nginx/netdata_api
+mkdir -p /var/cache/nginx/netdata_api /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
 
 cat > /etc/nginx/sites-available/netdata-topo-ping.conf <<EOF
 server {
