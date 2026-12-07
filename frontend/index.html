@@ -550,17 +550,50 @@
   .admin-modal-err { min-height: 1.1em; font-size: .78rem; color: #fda4af; }
   .mobile-focus-bar {
     margin-top: 8px;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    display: flex; flex-direction: column; gap: 7px;
     padding: 9px 10px 9px 12px; border-radius: 12px;
     background: rgba(13, 22, 36, 0.96);
     border: 1px solid rgba(91, 180, 248, 0.45);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .mobile-focus-bar[hidden] { display: none; }
+  .mobile-focus-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .mobile-focus-info { min-width: 0; flex: 1; }
   .mobile-focus-title { font-size: .8rem; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-focus-sub { font-size: .71rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
   .mobile-focus-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+  .route-trace-panel {
+    margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+    background: rgba(13, 21, 34, 0.94); border: 1px solid rgba(91, 180, 248, 0.34);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  }
+  .route-trace-panel[hidden] { display: none; }
+  .rtp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: .77rem; }
+  .rtp-head strong { color: var(--fg); font-weight: 620; }
+  .rtp-meta { color: var(--muted); font-size: .73rem; }
+  .rtp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 7px; }
+  .rtp-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 10px; border-radius: 9px;
+    background: rgba(9, 15, 25, 0.78); border: 1px solid rgba(100, 130, 168, 0.2);
+    min-width: 0;
+  }
+  .rtp-path-col { min-width: 0; flex: 1; }
+  .rtp-path {
+    display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+    font-size: .76rem; color: var(--fg); line-height: 1.35;
+  }
+  .rtp-path .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--tone, var(--dim)); }
+  .rtp-sep { color: var(--dim); font-size: .7rem; }
+  .rtp-focus { color: #7dd3fc; font-weight: 650; }
+  .rtp-hops { margin-top: 2px; font: 450 .7rem/1.3 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rtp-total { flex: none; text-align: right; font: 650 .86rem/1.2 var(--mono); color: var(--tone, var(--fg)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rtp-total small { display: block; font-size: .66rem; font-weight: 450; color: var(--muted); }
+  .rtp-more { margin-top: 6px; font-size: .72rem; color: var(--muted); }
+  .mfb-routes { display: flex; flex-direction: column; gap: 5px; max-height: 168px; overflow-y: auto; padding-top: 6px; border-top: 1px solid rgba(100, 130, 168, 0.18); }
+  .mfb-routes[hidden] { display: none; }
+  .mfb-routes .rtp-item { padding: 6px 8px; }
+  @media (max-width: 680px) { .route-trace-panel { display: none !important; } }
   .node-link-row > div:first-child { min-width: 0; flex: 1; }
   .node-link-row > div:last-child { flex: none; text-align: right; white-space: nowrap; }
   .node-link-row .ed-item-title, .node-link-row .ed-item-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -596,7 +629,7 @@
       <button type="button" class="btn" id="toggle-drag-edit" aria-pressed="false" hidden>画布拖拽编辑</button>
       <button type="button" class="btn" id="open-editor" hidden>探针与配置</button>
       <button type="button" class="btn" id="refresh" disabled><span id="refresh-label">刷新</span></button>
-      <button type="button" class="btn" id="share" disabled>导出快照</button>
+      <button type="button" class="btn" id="share" disabled hidden>导出快照</button>
       <button type="button" class="btn btn-ghost" id="btn-admin-auth" title="管理员登录以解锁编辑功能">🔒 管理员</button>
     </div>
   </div>
@@ -644,15 +677,19 @@
       <button type="button" id="zoom-fit" title="自适应居中">⌖</button>
     </div>
   </section>
+  <div class="route-trace-panel" id="route-trace-panel" hidden></div>
   <div class="mobile-focus-bar" id="mobile-focus-bar" hidden>
-    <div class="mobile-focus-info">
-      <div class="mobile-focus-title" id="mfb-title"></div>
-      <div class="mobile-focus-sub" id="mfb-sub"></div>
+    <div class="mobile-focus-top">
+      <div class="mobile-focus-info">
+        <div class="mobile-focus-title" id="mfb-title"></div>
+        <div class="mobile-focus-sub" id="mfb-sub"></div>
+      </div>
+      <div class="mobile-focus-actions">
+        <button type="button" class="btn btn-primary btn-xs" id="mfb-open">查看详情 →</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="mfb-close" aria-label="取消高亮">✕</button>
+      </div>
     </div>
-    <div class="mobile-focus-actions">
-      <button type="button" class="btn btn-primary btn-xs" id="mfb-open">查看详情 →</button>
-      <button type="button" class="btn btn-ghost btn-xs" id="mfb-close" aria-label="取消高亮">✕</button>
-    </div>
+    <div class="mfb-routes" id="mfb-routes" hidden></div>
   </div>
   <section class="list-section" id="list-section">
     <div class="list-head">
@@ -945,6 +982,9 @@
     for (const id of ['btn-quick-add-ping', 'toggle-drag-edit', 'open-editor', 'detail-edit-btn']) {
       const el = byId(id); if (el) el.hidden = !unlocked;
     }
+    const shareEl = byId('share');
+    if (shareEl) shareEl.hidden = !unlocked || standalone;
+    if (typeof updateButtons === 'function') updateButtons();
     const authBtn = byId('btn-admin-auth');
     if (authBtn) {
       authBtn.hidden = standalone;
@@ -2102,6 +2142,7 @@
 
     svg.innerHTML = `${defs}<g id="topo-viewport" transform="translate(${viewState.x},${viewState.y}) scale(${viewState.scale})">${entryMarkup}<g class="layer-paths">${edgePathMarkup}</g><g class="layer-flows">${flowMarkup}</g><g class="layer-pills">${edgePillMarkup}</g><g class="layer-nodes">${nodeMarkup}</g><path id="temp-wire" class="temp-wire" d=""/></g>`;
     lastHoverKey = ''; svg.classList.remove('has-hover');
+    const rtp = byId('route-trace-panel'); if (rtp) rtp.hidden = true;
     if (!viewState.fitted) fitView();
     else applyViewport();
   }
@@ -2318,7 +2359,25 @@
         ? renderTrafficCardHtml(nodeTrInfo, activeTKey) +
           `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
         : '';
-      body.innerHTML = trafficSection + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
+      const groupedMap = new Map();
+      for (const e of edges) {
+        const k = e.from + '->' + e.to;
+        if (!groupedMap.has(k)) groupedMap.set(k, {id: k, from: e.from, to: e.to, items: []});
+        groupedMap.get(k).items.push(e);
+      }
+      const groupedAll = [...groupedMap.values()].map(g => {
+        const m = edgeGroupMetrics(g);
+        return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
+      });
+      const nodeChain = traceReachable([node.id], [node.id], groupedAll);
+      const nodeRoutes = enumerateChainRoutes([...nodeChain.edges], {nodeId: node.id}, nodeMap);
+      const multiRouteSec = nodeRoutes.some(r => r.hops.length > 1)
+        ? (() => {
+            const {items, extra} = renderRouteCardsHtml(nodeRoutes, node.id, 24);
+            return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">经过此节点的完整路线 (${nodeRoutes.length} · 按延迟排序)</div><div class="ed-list">${items}</div>${extra}</div>`;
+          })()
+        : '';
+      body.innerHTML = trafficSection + multiRouteSec + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
         (!incoming.length && !outgoing.length && !trafficSection ? '<div class="notice">此节点暂无连接的探测链路，可点击右上角「编辑」添加连线。</div>' : '');
       if (activeTKey) {
         trafficChartState.key = activeTKey;
@@ -3109,6 +3168,7 @@
   }
 
   function downloadSnapshot() {
+    if (!isAdminUnlocked()) return openAdminAuthModal(() => downloadSnapshot());
     const history = histories.get(range);
     if (!shareable(history)) return;
     const blob = new Blob([makeSnapshot(history, range)], {type:'text/html;charset=utf-8'});
@@ -3133,7 +3193,7 @@
   function updateButtons() {
     const busy = Boolean(manualRefresh && (liveRequest || historyRequest));
     refreshBtn.disabled = standalone || demoMode || !navigator.onLine || busy;
-    shareBtn.disabled = !shareable(histories.get(range));
+    shareBtn.disabled = !isAdminUnlocked() || standalone || !shareable(histories.get(range));
     const lbl = busy ? '刷新中' : '刷新';
     if (byId('refresh-label').textContent !== lbl) byId('refresh-label').textContent = lbl;
   }
@@ -3442,8 +3502,8 @@
     const rect = stage.getBoundingClientRect();
     zoomBy(ev.deltaY < 0 ? 1.12 : 0.89, ev.clientX - rect.left, ev.clientY - rect.top);
   }, {passive:false});
-  function summarizeChainRtt(edgeObjs) {
-    if (!edgeObjs.length) return '';
+  function enumerateChainRoutes(edgeObjs, focusFilter, nodeMap) {
+    if (!edgeObjs.length) return [];
     const outMap = new Map(), inDeg = new Map();
     for (const e of edgeObjs) {
       if (!outMap.has(e.from)) outMap.set(e.from, []);
@@ -3451,38 +3511,79 @@
       inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
       if (!inDeg.has(e.from)) inDeg.set(e.from, 0);
     }
-    const starts = [...inDeg.entries()].filter(([, d]) => d === 0).map(([id]) => id);
-    const totals = []; let maxHops = 0;
-    const dfs = (u, sum, hops, seen) => {
+    let starts = [...inDeg.entries()].filter(([, d]) => d === 0).map(([id]) => id);
+    if (!starts.length) starts = focusFilter?.nodeId ? [focusFilter.nodeId] : [edgeObjs[0].from];
+    const byKey = new Map();
+    const stateRank = {bad: 3, warn: 2, unknown: 1, good: 0};
+    const dfs = (u, nodeIds, pathEdges, seen) => {
       const nexts = (outMap.get(u) || []).filter(e => !seen.has(e.to));
       if (!nexts.length) {
-        if (hops > maxHops) maxHops = hops;
-        if (hops > 0 && sum > 0) totals.push(sum);
+        if (!pathEdges.length) return;
+        if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
+        if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
+        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown'}));
+        const valid = hops.filter(h => h.rtt !== null).map(h => h.rtt);
+        const missing = hops.length - valid.length;
+        const total = valid.length ? valid.reduce((a, b) => a + b, 0) : null;
+        let worstState = missing ? 'unknown' : 'good';
+        for (const h of hops) if ((stateRank[h.state] ?? 1) > (stateRank[worstState] ?? 0)) worstState = h.state;
+        const key = nodeIds.join('>');
+        const cand = {nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), hops, total, missing, worstState};
+        const prev = byKey.get(key);
+        if (!prev || (cand.missing < prev.missing) || (cand.missing === prev.missing && (cand.total ?? 1e9) < (prev.total ?? 1e9))) byKey.set(key, cand);
         return;
       }
       for (const e of nexts) {
-        seen.add(e.to);
-        dfs(e.to, sum + (Number.isFinite(e.rtt) ? e.rtt : 0), hops + 1, seen);
-        seen.delete(e.to);
+        seen.add(e.to); nodeIds.push(e.to); pathEdges.push(e);
+        dfs(e.to, nodeIds, pathEdges, seen);
+        pathEdges.pop(); nodeIds.pop(); seen.delete(e.to);
       }
     };
-    starts.forEach(s => dfs(s, 0, 0, new Set([s])));
-    if (maxHops <= 1 || !totals.length) return '';
-    const minT = Math.min(...totals), maxT = Math.max(...totals);
-    return maxT - minT < 0.5 ? ` · 全链路累计 ${num(minT, 1)} ms (${maxHops} 跳)` : ` · 全链路累计 ${num(minT, 1)}–${num(maxT, 1)} ms (${maxHops} 跳)`;
+    starts.forEach(s => dfs(s, [s], [], new Set([s])));
+    return [...byKey.values()].sort((a, b) => (a.missing - b.missing) || ((a.total ?? 1e9) - (b.total ?? 1e9)) || (a.hops.length - b.hops.length));
+  }
+  function summarizeRoutesText(routes) {
+    if (!routes.length) return '';
+    const vals = routes.filter(r => Number.isFinite(r.total) && r.missing === 0).map(r => r.total);
+    const maxHops = Math.max(...routes.map(r => r.hops.length));
+    if (routes.length === 1) {
+      const r = routes[0];
+      if (!Number.isFinite(r.total)) return ` · ${r.hops.length} 跳（暂无延迟）`;
+      return ` · 累计 ${num(r.total, 1)}${r.missing ? '+' : ''} ms (${r.hops.length} 跳)`;
+    }
+    if (!vals.length) return ` · 共 ${routes.length} 条路径`;
+    const minT = Math.min(...vals), maxT = Math.max(...vals);
+    return maxT - minT < 0.5 ? ` · 共 ${routes.length} 条路径（约 ${num(minT, 1)} ms）` : ` · 共 ${routes.length} 条路径（${num(minT, 1)}–${num(maxT, 1)} ms，最高 ${maxHops} 跳）`;
+  }
+  function renderRouteCardsHtml(routes, focusNodeId = null, limit = 12) {
+    const shown = routes.slice(0, limit);
+    const items = shown.map(r => {
+      const chainHtml = r.nodeIds.map((id, idx) => {
+        const nm = esc(r.nodeNames[idx]);
+        return id === focusNodeId ? `<span class="rtp-focus">${nm}</span>` : `<span>${nm}</span>`;
+      }).join('<span class="rtp-sep">→</span>');
+      const hopText = r.hops.length > 1 ? r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ') + ' ms' : '单跳直连';
+      const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
+      const subLbl = r.missing ? `缺 ${r.missing} 段` : `${r.hops.length} 跳`;
+      return `<div class="rtp-item"><div class="rtp-path-col"><div class="rtp-path"><span class="dot" data-state="${r.worstState}"></span>${chainHtml}</div><div class="rtp-hops">${hopText}</div></div><div class="rtp-total" data-state="${r.worstState}">${totalStr}<small>${subLbl}</small></div></div>`;
+    }).join('');
+    const extra = routes.length > limit ? `<div class="rtp-more">已展示最快的 ${limit} / ${routes.length} 条完整路径，可点击上方入口或落地筛选芯片进一步聚焦。</div>` : '';
+    return {items, extra};
   }
 
   const defaultHint = '悬停节点或延迟胶囊追踪整条多跳链路 · 点击查看详情';
   let lastHoverKey = '';
+  let lastTraceRoutes = [];
   let mobileFocus = null;
   function clearMobileFocus() {
     mobileFocus = null;
     const bar = byId('mobile-focus-bar'); if (bar) bar.hidden = true;
+    const mr = byId('mfb-routes'); if (mr) { mr.hidden = true; mr.innerHTML = ''; }
     setHoverFocus(null);
   }
   function setMobileFocus(targetEl, info) {
     mobileFocus = info; setHoverFocus(targetEl);
-    const bar = byId('mobile-focus-bar'), tEl = byId('mfb-title'), sEl = byId('mfb-sub'), openBtn = byId('mfb-open');
+    const bar = byId('mobile-focus-bar'), tEl = byId('mfb-title'), sEl = byId('mfb-sub'), openBtn = byId('mfb-open'), mr = byId('mfb-routes');
     if (!bar) return;
     if (info.type === 'node') {
       const node = getActiveGraph().nodes.find(n => n.id === info.id);
@@ -3494,11 +3595,20 @@
       sEl.textContent = (byId('topo-hint')?.textContent || '').replace(/^当前路线：/, '');
       openBtn.textContent = '延迟走势 →';
     }
+    if (mr) {
+      const showMr = lastTraceRoutes.length > 1 || (lastTraceRoutes[0]?.hops.length > 1);
+      if (showMr) {
+        const {items, extra} = renderRouteCardsHtml(lastTraceRoutes, info.type === 'node' ? info.id : null, 6);
+        mr.innerHTML = items + extra;
+        mr.hidden = false;
+      } else { mr.hidden = true; mr.innerHTML = ''; }
+    }
     bar.hidden = false;
   }
 
   function setHoverFocus(target) {
     const svg = byId('topo-svg');
+    const rtp = byId('route-trace-panel');
     const edgeEl = target?.closest?.('[data-edge-id]');
     const nodeEl = !edgeEl ? target?.closest?.('[data-node-id]') : null;
     const key = edgeEl ? 'e:' + edgeEl.dataset.edgeId : nodeEl ? 'n:' + nodeEl.dataset.nodeId : '';
@@ -3508,25 +3618,44 @@
     if (!key) {
       svg.classList.remove('has-hover');
       byId('topo-hint').textContent = defaultHint;
+      lastTraceRoutes = [];
+      if (rtp) rtp.hidden = true;
       return;
     }
     svg.classList.add('has-hover');
     const allEdges = [...svg.querySelectorAll('.edge-g')].map(el => ({
       id:el.dataset.edgeId, from:el.dataset.from, to:el.dataset.to,
-      rtt:el.dataset.rtt ? Number(el.dataset.rtt) : null
+      rtt:el.dataset.rtt ? Number(el.dataset.rtt) : null,
+      state:el.dataset.state || 'unknown'
     }));
-    let chain;
+    const nodeMap = new Map(getActiveGraph().nodes.map(n => [n.id, n]));
+    let chain, routes = [], focusLabel = '', focusNodeId = null;
     if (edgeEl) {
       const cur = allEdges.find(e => e.id === edgeEl.dataset.edgeId);
       chain = cur ? traceReachable([cur.from], [cur.to], allEdges) : {nodeIds:new Set(), edges:new Set()};
       if (cur) chain.edges.add(cur);
+      routes = enumerateChainRoutes([...chain.edges], {edgeId: edgeEl.dataset.edgeId}, nodeMap);
+      focusLabel = edgeEl.dataset.route || edgeEl.dataset.edgeId;
       svg.querySelectorAll(`[data-edge-id="${CSS.escape(edgeEl.dataset.edgeId)}"]`).forEach(el => el.classList.add('hi-main'));
-      byId('topo-hint').textContent = `当前路线：${edgeEl.dataset.route || edgeEl.dataset.edgeId}${summarizeChainRtt([...chain.edges])}`;
+      byId('topo-hint').textContent = `当前路线：${focusLabel}${summarizeRoutesText(routes)}`;
     } else if (nodeEl) {
       const nid = nodeEl.dataset.nodeId;
+      focusNodeId = nid;
       chain = traceReachable([nid], [nid], allEdges);
-      const nodeName = getActiveGraph().nodes.find(n => n.id === nid)?.name || nid;
-      byId('topo-hint').textContent = `全链路追踪：${nodeName}（关联 ${chain.edges.size} 段）${summarizeChainRtt([...chain.edges])}`;
+      routes = enumerateChainRoutes([...chain.edges], {nodeId: nid}, nodeMap);
+      focusLabel = nodeMap.get(nid)?.name || nid;
+      byId('topo-hint').textContent = `全链路追踪：${focusLabel}（关联 ${chain.edges.size} 段）${summarizeRoutesText(routes)}`;
+    }
+    lastTraceRoutes = routes;
+    if (rtp) {
+      const showPanel = routes.length > 1 || (routes[0]?.hops.length > 1);
+      if (showPanel) {
+        const {items, extra} = renderRouteCardsHtml(routes, focusNodeId, 12);
+        rtp.innerHTML = `<div class="rtp-head"><strong>路径延迟明细 · ${esc(focusLabel)}</strong><span class="rtp-meta">共 ${routes.length} 条完整路径（按总延迟从低到高 · 单击节点可在右侧固定查看）</span></div><div class="rtp-grid">${items}</div>${extra}`;
+        rtp.hidden = false;
+      } else {
+        rtp.hidden = true;
+      }
     }
     chain.edges.forEach(e => svg.querySelectorAll(`[data-edge-id="${CSS.escape(e.id)}"]`).forEach(el => el.classList.add('hi')));
     chain.nodeIds.forEach(id => {
