@@ -4,7 +4,7 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import hmac, http.client, ipaddress, json, os, re, socket, subprocess, sys, threading
+import hmac, http.client, ipaddress, json, os, re, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
@@ -13,6 +13,9 @@ DATA_DIR = Path(os.environ.get("TOPO_DATA_DIR", "/opt/netdata-topo-api/data"))
 AGENTS_FILE = DATA_DIR / "agents.json"
 PROBES_FILE = DATA_DIR / "probes.json"
 TOPO_FILE = DATA_DIR / "topology.json"
+TRAFFIC_FILE = DATA_DIR / "traffic_totals.json"
+TRAFFIC_LOCK = threading.Lock()
+_TRAFFIC_MEM = None
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
@@ -309,6 +312,103 @@ def public_meta_probes(probes: list) -> list:
     } for p in probes]
 
 
+def _query_traffic_sum(after_ts: int, before_ts: int):
+    qs = urlencode({
+        "contexts": "tunnel.traffic", "after": str(after_ts), "before": str(before_ts),
+        "points": "1", "group_by": "instance,dimension", "time_group": "sum",
+        "tier": "0", "options": "unaligned|minify"
+    })
+    d = json.loads(fetch_netdata_raw(qs, timeout=15).decode("utf-8", "replace"))
+    nodes = {n["mg"]: n["nm"] for n in d.get("summary", {}).get("nodes", []) if isinstance(n, dict) and "mg" in n}
+    labels = d.get("result", {}).get("labels", [])
+    rows = d.get("result", {}).get("data", [])
+    delta = {}
+    for ci, lbl in enumerate(labels):
+        if ci == 0 or not isinstance(lbl, str) or "@" not in lbl:
+            continue
+        dim_inst, mg = lbl.split("@", 1)
+        if "," not in dim_inst:
+            continue
+        dim, inst = dim_inst.split(",", 1)
+        if dim not in ("in", "out") or not inst.startswith("tunnel."):
+            continue
+        key = f"{inst[7:]}@{nodes.get(mg, mg[:8])}"
+        s = 0.0
+        for r in rows:
+            cell = r[ci] if ci < len(r) else None
+            v = cell[0] if isinstance(cell, list) else cell
+            if isinstance(v, (int, float)):
+                s += abs(v) * 125.0
+        if s > 0:
+            rec = delta.setdefault(key, {"in": 0.0, "out": 0.0})
+            rec[dim] += s
+    db = d.get("db") or {}
+    view = d.get("view") or {}
+    return int(db.get("first_entry") or 0), int(view.get("before") or before_ts), delta
+
+
+def sync_traffic_totals():
+    global _TRAFFIC_MEM
+    now_end = int(time.time()) - 5
+    with TRAFFIC_LOCK:
+        st = _TRAFFIC_MEM if _TRAFFIC_MEM is not None else load_json(TRAFFIC_FILE, None)
+        if not isinstance(st, dict) or not isinstance(st.get("byTunnel"), dict):
+            # First run: seed from earliest Netdata dbengine entry
+            fe, _, _ = _query_traffic_sum(now_end - 60, now_end)
+            seed_start = fe if fe and fe < now_end else (now_end - 60)
+            _, end_ts, delta = _query_traffic_sum(seed_start, now_end)
+            st = {"sinceTs": seed_start, "lastTs": end_ts, "byTunnel": {}}
+        else:
+            last_ts = int(st.get("lastTs") or 0)
+            if now_end <= last_ts:
+                _TRAFFIC_MEM = st
+                return st
+            _, end_ts, delta = _query_traffic_sum(last_ts + 1, now_end)
+            st["lastTs"] = max(last_ts, end_ts)
+        by_t = st["byTunnel"]
+        for k, d in delta.items():
+            cur = by_t.setdefault(k, {"inBytes": 0.0, "outBytes": 0.0})
+            cur["inBytes"] = round(cur.get("inBytes", 0.0) + d["in"], 1)
+            cur["outBytes"] = round(cur.get("outBytes", 0.0) + d["out"], 1)
+        by_h = {}
+        for k, v in by_t.items():
+            host = k.rsplit("@", 1)[1] if "@" in k else "local"
+            h = by_h.setdefault(host, {"inBytes": 0.0, "outBytes": 0.0, "totalBytes": 0.0})
+            h["inBytes"] = round(h["inBytes"] + v["inBytes"], 1)
+            h["outBytes"] = round(h["outBytes"] + v["outBytes"], 1)
+            h["totalBytes"] = round(h["inBytes"] + h["outBytes"], 1)
+        st["byHost"] = by_h
+        st["updatedTs"] = int(time.time())
+        save_json(TRAFFIC_FILE, st)
+        _TRAFFIC_MEM = st
+        return st
+
+
+def get_traffic_totals_public():
+    if "tunnel.traffic" not in ALLOWED_PUBLIC_CONTEXTS:
+        return None
+    with TRAFFIC_LOCK:
+        st = _TRAFFIC_MEM if _TRAFFIC_MEM is not None else load_json(TRAFFIC_FILE, None)
+    if not isinstance(st, dict) or not st.get("byHost"):
+        return None
+    return {
+        "sinceTs": st.get("sinceTs"), "updatedTs": st.get("updatedTs"),
+        "byHost": st.get("byHost", {}),
+        "byTunnel": {k: {"inBytes": v.get("inBytes", 0), "outBytes": v.get("outBytes", 0),
+                         "totalBytes": round(v.get("inBytes", 0) + v.get("outBytes", 0), 1)}
+                     for k, v in (st.get("byTunnel") or {}).items()}
+    }
+
+
+def _traffic_bg_loop():
+    while True:
+        try:
+            sync_traffic_totals()
+        except Exception as err:
+            sys.stderr.write(f"[netdata-topo-api] traffic sync warn: {err}\n")
+        time.sleep(60)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write(f"[netdata-topo-api] {self.address_string()} {fmt % args}\n")
@@ -396,7 +496,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
                 topology = sanitize_public_topology(load_json(TOPO_FILE, None))
-            return self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes), "topology": topology})
+            return self.send_json(200, {
+                "ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes),
+                "topology": topology, "trafficTotals": get_traffic_totals_public()
+            })
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})
         if not self.check_auth():
@@ -411,6 +514,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = min(65536, int(self.headers.get("Content-Length", "0") or "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+        if path == "/api/probes/traffic/reset":
+            global _TRAFFIC_MEM
+            now_ts = int(time.time())
+            with TRAFFIC_LOCK:
+                _TRAFFIC_MEM = {"sinceTs": now_ts, "lastTs": now_ts, "updatedTs": now_ts, "byTunnel": {}, "byHost": {}}
+                save_json(TRAFFIC_FILE, _TRAFFIC_MEM)
+            return self.send_json(200, {"ok": True, "reset": True, "sinceTs": now_ts})
         if path == "/api/probes/topology":
             # Admin-only: persist frontend topology (node names / notes / layout) for all visitors
             if not isinstance(body, dict) or not isinstance(body.get("nodes"), list) or not isinstance(body.get("edges"), list):
@@ -488,6 +598,7 @@ if __name__ == "__main__":
         print("Sync done.")
         sys.exit(0)
     print(f"netdata-topo-api listening on http://{LISTEN_HOST}:{LISTEN_PORT}")
+    threading.Thread(target=_traffic_bg_loop, daemon=True).start()
     class _Srv(ThreadingHTTPServer):
         request_queue_size = 64
     _Srv((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
