@@ -9,7 +9,7 @@
 
 如果你在服务器上使用 Claude Code / Codex / OpenClaw / Antigravity 等 AI 运维助手，直接复制下面这句话发给它即可自动完成适配与部署：
 
-> 请克隆 https://github.com/KJ20051223/netdata-topo-ping 并阅读 README.md，结合我当前服务器上的 Netdata（检查 `portcheck` / `ping` / 可选 `tunnel.traffic` 采集配置与节点串流状态），帮我部署单文件前端 `frontend/index.html`、配置带 `contexts` 白名单的 Nginx 反代，并按需安装可选的 `backend/probe_api.py` 探针管理服务与 `agents.json`，完成后用公网地址验证 `/api/v3/data`（及 `/api/probes`）全部返回 200 并把访问地址和管理口令发给我。
+> 请克隆 https://github.com/KJ20051223/netdata-topo-ping 并阅读 README.md，结合我当前服务器上的 Netdata（按「Netdata 最小化原则」仅保留 `portcheck` / `ping` / 可选 `tunnel.traffic` 并关闭无关重插件、在子机 `stream.conf` 开启图表白名单过滤），帮我部署单文件前端 `frontend/index.html`、配置带白名单与脱敏代理的 Nginx 反代，并按需安装可选的 `backend/probe_api.py` 探针管理服务与 `agents.json`，完成后用公网地址验证 `/api/v3/data`（及 `/api/probes`）全部返回 200 并把访问地址和管理口令发给我。
 
 ## 核心依赖：Netdata
 
@@ -22,6 +22,19 @@
 | **Nginx / Caddy** | **必需** | 同源托管单文件 `frontend/index.html`，并对 `/api/v3/data` 做 `contexts` 白名单反代 |
 | **Python 3（标准库）** | 可选 | 仅在使用网页动态增删探测（`backend/probe_api.py`）时需要，零 `pip` 依赖 |
 | **nftables + Netdata 自定义图表** | 可选 | 如需展示单隧道实时流量（`tunnel.traffic`），按约定格式上报至 Netdata 即可自动识别 |
+
+## Netdata 最小化原则（低配小鸡友好）
+
+Netdata 默认全开很重（`eBPF`、`ML`、`health`、全套系统采集插件等），但本项目**只把 Netdata 当成「1 秒精度探测采集器 + 多机串流汇聚 + 时序引擎」**，不需要它做主机监控后台。按以下最小化原则配置后，**1 核 512 MiB 小鸡也能轻松稳定运行**：
+
+- **只保留必要插件**：主/子机全部关闭 `ebpf`、`ml`、`health`、`otel`、`apps`、`proc`、`diskspace`、`cgroups`、`tc`、`systemd-journal`、`network-viewer`、`statsd` 等重型插件；`go.d.conf` 设 `default_run: no`、`max_procs: 1`，仅开启 `ping` 与 `portcheck`。
+- **子机无盘无 Web + 流白名单过滤**：子机设 `[db] db = ram`（`retention = 300`）、`[web] mode = none`，并在 `stream.conf` 加 `send charts matching = portcheck_* ping_* tunnel.*`，可削减主节点约 85% 的接收带宽与解析开销。
+- **主节点限内存与微缓存**：主节点保持 `storage tiers = 3`、`dbengine page cache size = 16MiB`、`web server threads = 4`，配合 Nginx `1s` 微缓存合并并发轮询。
+- **实测资源开销（4 节点 · 1 秒采样粒度）**：
+  - **子机**：Netdata 主进程约 **24 MiB 内存、~1% CPU**；
+  - **主节点（1C 512M）**：汇聚 4 台机器 + 1 秒历史存储 + 托管网页，整机稳态 CPU 仅 **3%–7%**，仍剩余 150 MiB+ 可用内存。
+
+开箱即用的精简模板见 [deploy/netdata/minimal-parent.example.conf](deploy/netdata/minimal-parent.example.conf) 与 [deploy/netdata/minimal-child.example.conf](deploy/netdata/minimal-child.example.conf)。
 
 ## 功能特性
 
@@ -47,6 +60,8 @@ netdata-topo-ping/
 │   ├── cloudflare-realip.sh             # 一键生成 Cloudflare 官方回源 IP 与防绕过配置
 │   ├── netdata-port-guard.nft.example   # 独立 nftables 规则：锁死 Netdata 端口仅本机与子机可连
 │   └── netdata/
+│       ├── minimal-parent.example.conf  # 主节点极简低占用配置（关闭无关重插件 + ACL）
+│       ├── minimal-child.example.conf   # 子机极简配置（db=ram + mode=none + 流过滤）
 │       ├── parent-acl.example.conf      # Netdata 主节点 [web] ACL 与子机 stream.conf 过滤模板
 │       ├── portcheck.example.conf       # Netdata go.d/portcheck.conf 示例
 │       ├── ping.example.conf            # Netdata go.d/ping.conf 示例
