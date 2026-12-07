@@ -1741,11 +1741,44 @@
     return (isAdminUnlocked() && probeMgr.token) ? {'Authorization': 'Bearer ' + probeMgr.token} : {};
   }
 
+  function appendTrafficLiveToHistory(parsed) {
+    if (!trafficState.range || !trafficState.history.size) return;
+    const winMs = trafficState.range * 60000;
+    const stepMs = Math.max(1000, Math.round(winMs / (RANGES[trafficState.range]?.points || 60)));
+    for (const [id, liveItem] of parsed) {
+      if (!liveItem.series.length) continue;
+      let histItem = trafficState.history.get(id);
+      if (!histItem) {
+        trafficState.history.set(id, {...liveItem, series: liveItem.series.map(p => ({...p}))});
+        continue;
+      }
+      const s = histItem.series;
+      const buckets = new Map();
+      for (const p of liveItem.series) {
+        const bk = Math.floor(p.time / stepMs) * stepMs;
+        let b = buckets.get(bk);
+        if (!b) { b = {time: p.time, inSum: 0, outSum: 0, n: 0}; buckets.set(bk, b); }
+        b.time = Math.max(b.time, p.time); b.inSum += p.inV; b.outSum += p.outV; b.n++;
+      }
+      for (const [bk, b] of [...buckets.entries()].sort((a, c) => a[0] - c[0])) {
+        const pt = {time: b.time, inV: b.inSum / b.n, outV: b.outSum / b.n, _bk: bk};
+        const tail = s.at(-1);
+        if (tail && (tail._bk === bk || (tail._bk == null && Math.abs(pt.time - tail.time) < stepMs * 0.6))) {
+          s[s.length - 1] = pt;
+        } else if (!tail || pt.time > tail.time) {
+          s.push(pt);
+        }
+      }
+      const latest = s.at(-1)?.time || 0;
+      while (s.length > 2 && s[0].time < latest - winMs) s.shift();
+    }
+  }
+
   async function fetchTrafficLive(signal) {
     if (standalone || demoMode) return;
     try {
       const params = new URLSearchParams({
-        contexts:'tunnel.traffic', after:'-30', points:'3',
+        contexts:'tunnel.traffic', after:'-30', points:'30',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
       const res = await fetch('/api/v3/data?' + params, {signal, headers:trafficAuthHeaders(), cache:'no-store'});
@@ -1764,6 +1797,7 @@
         agg.inKbps += rec.inKbps; agg.outKbps += rec.outKbps; agg.totalKbps += rec.totalKbps;
         agg.items.push(rec);
       }
+      appendTrafficLiveToHistory(parsed);
     } catch {}
   }
 
@@ -2924,7 +2958,7 @@
     return `<div class="chart-card">
       <div class="chart-card-head">
         <span style="font-size:.84rem;font-weight:600">实时隧道流量 · ${esc(trInfo.host)}</span>
-        <span class="traffic-vals"><span style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(live.inKbps))}</span><span style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(live.outKbps))}</span></span>
+        <span class="traffic-vals"><span id="tr-live-in" style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(live.inKbps))}</span><span id="tr-live-out" style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(live.outKbps))}</span></span>
       </div>
       ${tabs}
       <div class="plot" id="traffic-plot" tabindex="0">
@@ -2940,6 +2974,25 @@
       </div>
       <div class="meta-line" id="tr-vol-note" style="margin-top:6px;font-size:.73rem"></div>
     </div>`;
+  }
+
+  function updateTrafficDrawerLive() {
+    if (!activeSelection) return;
+    const live = getTrafficLiveStats(trafficChartState.key);
+    const elIn = byId('tr-live-in'), elOut = byId('tr-live-out');
+    if (live && elIn && elOut) {
+      elIn.textContent = '入 ' + formatRate(live.inKbps);
+      elOut.textContent = '出 ' + formatRate(live.outKbps);
+    }
+    document.querySelectorAll('[data-tr-row-in]').forEach(el => {
+      const t = trafficState.live.get(el.dataset.trRowIn);
+      if (t) el.textContent = '入 ' + formatRate(t.inKbps);
+    });
+    document.querySelectorAll('[data-tr-row-out]').forEach(el => {
+      const t = trafficState.live.get(el.dataset.trRowOut);
+      if (t) el.textContent = '出 ' + formatRate(t.outKbps);
+    });
+    if (byId('traffic-canvas')) drawTrafficChart();
   }
 
   function closeDrawers() {
@@ -3066,7 +3119,7 @@
       const activeTKey = nodeTrInfo ? (nodeTrInfo.choices.some(c => c.key === activeSelection.trafficKey) ? activeSelection.trafficKey : nodeTrInfo.key) : null;
       const trafficSection = nodeTrInfo
         ? renderTrafficCardHtml(nodeTrInfo, activeTKey) +
-          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(t.inKbps))}</span><span style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
+          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span data-tr-row-in="${esc(t.id)}" style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(t.inKbps))}</span><span data-tr-row-out="${esc(t.id)}" style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
         : '';
       const groupedMap = new Map();
       for (const e of edges) {
@@ -4070,11 +4123,15 @@
       if (fresh < activeProbeCount) setConnection('partial', '采样不完整', fresh ? '部分链路暂无最新 TCP 探测结果。' : 'Netdata 暂无活跃 TCP 探测结果，将继续读取。');
       else setConnection('online', '数据源已连接');
       renderAll(changed, !(changed || isNewBucket || trafficChanged));
-      if (activeSelection && (isNewBucket || trafficChanged)) {
+      if (activeSelection) {
         if (detailChartState.hover !== null || trafficChartState.hover !== null) {
           if (activeSelection.type === 'edge') drawDetailChart();
-          if (byId('traffic-canvas')) drawTrafficChart();
-        } else renderDetailDrawer();
+          updateTrafficDrawerLive();
+        } else if (isNewBucket) {
+          renderDetailDrawer();
+        } else {
+          updateTrafficDrawerLive();
+        }
       }
     } catch {
       if (ctrl.signal.aborted) return;
