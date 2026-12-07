@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080d14">
+<script>try{if(localStorage.getItem('netdata_topo_theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#e9eef1');}}catch{}</script>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Netdata 链路拓扑监控</title>
@@ -26,6 +27,8 @@
     --bad: #fb7185;
     --entry: #e85d9e;
     --accent: #5bb4f8;
+    --tr-in: #8bb6f8;
+    --tr-out: #b4a0ef;
     --mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
     --sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --radius-sm: 8px;
@@ -600,10 +603,201 @@
   .traffic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .traffic-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .traffic-vals { display: inline-flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
+  /* Light Theme (Linkscope-inspired coastal slate) */
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #e9eef1;
+    --bg-elev: #ffffff;
+    --panel: rgba(255, 255, 255, 0.96);
+    --panel-solid: #ffffff;
+    --control: #e5eff0;
+    --line: #dce5e9;
+    --line-strong: #9aaeb9;
+    --fg: #162c35;
+    --muted: #344e5d;
+    --dim: #506773;
+    --good: #08745e;
+    --good-soft: #065f4d;
+    --warn: #97510a;
+    --bad: #a84562;
+    --entry: #c0266e;
+    --accent: #08745e;
+    --tr-in: #275faa;
+    --tr-out: #704ba4;
+  }
+  [data-theme="light"] body { background: radial-gradient(circle at 18% 0%, #dbece7 0%, var(--bg) 52%); }
+  [data-theme="light"] ::selection { color: #ffffff; }
+  [data-theme="light"] .top { background: rgba(255, 255, 255, 0.88); border-bottom-color: #c9d6db; }
+  [data-theme="light"] .brand-mark { background: rgba(8, 116, 94, 0.10); border-color: rgba(8, 116, 94, 0.28); color: #08745e; box-shadow: 0 2px 10px -2px rgba(8, 116, 94, 0.16); }
+  [data-theme="light"] .conn-pill[data-state="online"] .dot { box-shadow: 0 0 6px rgba(8, 116, 94, 0.55); }
+  [data-theme="light"] .btn-primary { background: #08745e; border-color: #08745e; color: #ffffff; }
+  [data-theme="light"] .btn-primary:hover:not(:disabled) { background: #065f4d; border-color: #065f4d; }
+  [data-theme="light"] .btn-ghost:hover:not(:disabled), [data-theme="light"] .seg button:hover { background: rgba(22, 44, 53, 0.06); }
+  [data-theme="light"] .btn-danger { color: #a84562; border-color: rgba(168, 69, 98, 0.35); }
+  [data-theme="light"] .seg button[aria-pressed="true"] { background: #dce9ea; color: #08745e; font-weight: 600; }
+  [data-theme="light"] .filter-chip[aria-pressed="true"] { background: #08745e; border-color: #08745e; color: #ffffff; }
+  [data-theme="light"] .notice { background: #ffffff; border-color: #c9d6db; }
+  [data-theme="light"] .topo-stage {
+    background-color: #f0f4f6;
+    border-color: #c9d6db;
+    background-image:
+      radial-gradient(ellipse 75% 55% at 50% 42%, rgba(8, 116, 94, 0.05), transparent 72%),
+      radial-gradient(rgba(20, 48, 60, 0.16) 1px, transparent 1px);
+    box-shadow: 0 8px 26px -12px rgba(22, 44, 53, 0.12), inset 0 1px 0 #ffffff;
+  }
+  [data-theme="light"] .topo-stage.edit-mode { border-color: #08745e; box-shadow: 0 0 0 1px rgba(8, 116, 94, 0.3), 0 10px 28px -12px rgba(22, 44, 53, 0.14); }
+  [data-theme="light"] .topo-hint, [data-theme="light"] .topo-controls, [data-theme="light"] .topo-legend, [data-theme="light"] .hud-btn {
+    background: rgba(255, 255, 255, 0.92); border-color: #c9d6db; box-shadow: 0 2px 8px rgba(22, 44, 53, 0.06);
+  }
+  [data-theme="light"] .hud-btn[aria-pressed="true"] { background: #dce9ea; border-color: rgba(8, 116, 94, 0.45); color: #08745e; }
+  [data-theme="light"] .topo-svg.has-hover .node-g:not(.hi) { opacity: 0.54; }
+  [data-theme="light"] .topo-svg.has-hover .edge-g:not(.hi), [data-theme="light"] .topo-svg.has-hover .edge-pill-g:not(.hi) { opacity: 0.24; }
+  /* Light Theme SVG & Cards */
+  [data-theme="light"] .node-box { stroke: #c9d6db; }
+  [data-theme="light"] .node-g:hover .node-box, [data-theme="light"] .node-g.active .node-box, [data-theme="light"] .node-g.hi .node-box { stroke: #08745e; }
+  [data-theme="light"] .node-g[data-role="user"] .node-box { stroke: rgba(192, 38, 110, 0.42); }
+  [data-theme="light"] .node-g[data-role="user"]:hover .node-box, [data-theme="light"] .node-g[data-role="user"].hi .node-box { stroke: #c0266e; }
+  [data-theme="light"] .edge-casing { stroke: #f0f4f6; }
+  [data-theme="light"] .edge-path { stroke: #9aaeb9; }
+  [data-theme="light"] .edge-g.edge-user .edge-path { stroke: #c0266e; }
+  [data-theme="light"] .edge-g:hover .edge-path, [data-theme="light"] .edge-g.active .edge-path, [data-theme="light"] .edge-g.hi .edge-path { stroke: #08745e; }
+  [data-theme="light"] .edge-g.hi-main .edge-path { stroke: #065f4d; }
+  [data-theme="light"] .edge-pill-bg { fill: rgba(244, 248, 249, 0.94); stroke: #c9d6db; }
+  [data-theme="light"] .edge-pill-g:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g.active .edge-pill-bg, [data-theme="light"] .edge-pill-g.hi .edge-pill-bg { fill: #e5eff0; stroke: #08745e; }
+  [data-theme="light"] .node-traffic-badge { fill: #275faa; }
+  [data-theme="light"] .port-handle { fill: #ffffff; stroke: #08745e; }
+  [data-theme="light"] .temp-wire { stroke: #08745e; }
+  [data-theme="light"] .rtp-focus { color: #08745e; }
+  [data-theme="light"] .mini-card, [data-theme="light"] .route-trace-panel, [data-theme="light"] .mobile-focus-bar, [data-theme="light"] .canvas-pop, [data-theme="light"] .admin-modal-card {
+    background: rgba(255, 255, 255, 0.96); border-color: rgba(15, 23, 42, 0.12); box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
+  }
+  [data-theme="light"] .mini-card:hover { background: #ffffff; border-color: var(--line-strong); }
+  [data-theme="light"] .mini-badge { background: #f1f5f9; }
+  [data-theme="light"] .rtp-item, [data-theme="light"] .metric-box, [data-theme="light"] .chart-box, [data-theme="light"] .traffic-row, [data-theme="light"] .ed-item, [data-theme="light"] .ed-probe-card, [data-theme="light"] .node-link-row, [data-theme="light"] .switch-row {
+    background: #f8fafc; border-color: rgba(15, 23, 42, 0.10);
+  }
+  [data-theme="light"] .node-link-row:hover { background: #f0f9ff; border-color: var(--line-strong); }
+  [data-theme="light"] .rtp-focus { color: #0284c7; }
+  [data-theme="light"] .backdrop { background: rgba(15, 23, 42, 0.32); }
+  [data-theme="light"] .drawer { background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); box-shadow: -14px 0 42px rgba(15, 23, 42, 0.16); }
+  [data-theme="light"] .chart-tip { background: rgba(255, 255, 255, 0.97); color: var(--fg); box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12); }
+  [data-theme="light"] .tabs { background: #f1f5f9; }
+  [data-theme="light"] .tabs button[aria-selected="true"] { background: #ffffff; color: #0369a1; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08); }
+  [data-theme="light"] .ed-form, [data-theme="light"] .pub-card { background: #f8fafc; }
+  [data-theme="light"] .field input, [data-theme="light"] .field select, [data-theme="light"] .field textarea, [data-theme="light"] .canvas-pop input, [data-theme="light"] .canvas-pop select, [data-theme="light"] .ed-inline-map select, [data-theme="light"] .admin-modal-card input {
+    background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.18);
+  }
+  [data-theme="light"] .ed-tag { background: rgba(2, 132, 199, 0.10); color: #0369a1; border-color: rgba(2, 132, 199, 0.25); }
+  [data-theme="light"] .ed-tag.user { background: rgba(219, 39, 119, 0.10); color: #be185d; border-color: rgba(219, 39, 119, 0.30); }
+  [data-theme="light"] .ed-tag.exit { background: rgba(5, 150, 105, 0.10); color: #047857; border-color: rgba(5, 150, 105, 0.28); }
+  [data-theme="light"] .ed-tag.auto { background: rgba(217, 119, 6, 0.10); color: #b45309; border-color: rgba(217, 119, 6, 0.28); }
+  [data-theme="light"] .probe-tabs button[aria-pressed="true"] { background: rgba(2, 132, 199, 0.12); color: #0369a1; }
+  [data-theme="light"] .admin-modal-err { color: #a84562; }
+  /* 4-Column Telemetry KPI Bar & Route Explorer Rail */
+  .theme-seg button { padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; }
+  .telemetry-bar {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0 0 12px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--line);
+    box-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.28); overflow: hidden;
+  }
+  [data-theme="light"] .telemetry-bar { border-color: #c9d6db; box-shadow: 0 2px 12px rgba(22, 44, 53, 0.06); }
+  .kpi-cell { padding: 10px 14px; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+  .kpi-cell:first-child { border-left: 0; }
+  .kpi-lbl { display: flex; align-items: center; gap: 6px; font-size: .74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-lbl svg { flex: none; opacity: .88; }
+  .kpi-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
+  .kpi-val { font: 640 clamp(1.06rem, 1.35vw, 1.32rem)/1.15 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kpi-val small { font-size: .72rem; font-weight: 500; color: var(--dim); margin-left: 3px; }
+  .kpi-spark { width: 48px; height: 18px; flex: none; overflow: visible; }
+  .kpi-scope-tag { font-size: .68rem; padding: 1px 6px; border-radius: 999px; background: rgba(91, 180, 248, 0.16); color: var(--accent); margin-left: auto; }
+  [data-theme="light"] .kpi-scope-tag { background: #dce9ea; color: #08745e; }
+  .topo-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 12px; align-items: stretch; }
+  .route-rail {
+    display: flex; flex-direction: column; border-radius: var(--radius-lg);
+    background: var(--panel); border: 1px solid var(--line);
+    height: clamp(440px, 58dvh, 660px); overflow: hidden;
+  }
+  [data-theme="light"] .route-rail { border-color: #c9d6db; box-shadow: 0 8px 24px -12px rgba(22, 44, 53, 0.10); }
+  .rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 13px 9px; border-bottom: 1px solid var(--line); flex: none; }
+  .rail-title { font-size: .84rem; font-weight: 650; color: var(--fg); display: flex; align-items: center; gap: 6px; }
+  .rail-isp-bar { display: flex; align-items: center; gap: 4px; padding: 7px 10px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; flex: none; }
+  .rail-isp-bar[hidden] { display: none; }
+  .rail-isp-btn {
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+    padding: 3px 8px; border-radius: 999px; font-size: .72rem; white-space: nowrap; transition: background .15s, color .15s, border-color .15s;
+  }
+  .rail-isp-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+  .rail-isp-btn[aria-pressed="true"] { background: rgba(91, 180, 248, 0.18); border-color: rgba(91, 180, 248, 0.55); color: var(--fg); font-weight: 600; }
+  [data-theme="light"] .rail-isp-btn[aria-pressed="true"] { background: #08745e; border-color: #08745e; color: #ffffff; }
+  .rail-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+  .rail-item {
+    position: relative; padding: 8px 10px 8px 13px; border-radius: 10px;
+    border: 1px solid transparent; background: transparent; cursor: pointer;
+    transition: background .14s, border-color .14s;
+  }
+  .rail-item::before {
+    content: ""; position: absolute; left: 4px; top: 8px; bottom: 8px; width: 3px;
+    border-radius: 99px; background: var(--tone, var(--dim));
+  }
+  .rail-item:hover { background: rgba(255, 255, 255, 0.045); border-color: var(--line); }
+  .rail-item.is-selected { background: rgba(91, 180, 248, 0.12); border-color: rgba(91, 180, 248, 0.45); }
+  [data-theme="light"] .rail-item:hover { background: #e5eff0; border-color: #c9d6db; }
+  [data-theme="light"] .rail-item.is-selected { background: #dce9ea; border-color: rgba(8, 116, 94, 0.48); }
+  .rail-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .rail-path { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; font-size: .78rem; font-weight: 600; color: var(--fg); line-height: 1.35; }
+  .rail-path-txt { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .rail-ms { flex: none; font: 650 .86rem/1.2 var(--mono); color: var(--tone, var(--fg)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rail-sub { margin-top: 3px; font-size: .7rem; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .rail-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); }
+  .route-seg-bar { display: flex; gap: 2px; height: 9px; border-radius: 99px; overflow: hidden; background: var(--line); margin: 8px 0 4px; }
+  .route-seg-bar span { height: 100%; min-width: 6px; border-radius: 2px; }
+  @media (min-width: 1680px) { .route-rail { height: clamp(560px, 66dvh, 840px); } .topo-workspace { grid-template-columns: minmax(0, 1fr) 340px; } }
+  @media (min-width: 2200px) { .route-rail { height: clamp(640px, 70dvh, 960px); } .topo-workspace { grid-template-columns: minmax(0, 1fr) 380px; } }
+  @media (max-width: 1080px) { .topo-workspace { grid-template-columns: 1fr; } .route-rail { height: auto; max-height: 360px; } }
+  @media (max-width: 760px) {
+    .telemetry-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-cell:nth-child(3) { border-left: 0; }
+    .kpi-cell:nth-child(n+3) { border-top: 1px solid var(--line); }
+  }
+  .rail-fastest {
+    display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
+    font-size: .66rem; font-weight: 600; background: rgba(117, 228, 194, 0.16); color: var(--good); flex: none;
+  }
+  [data-theme="light"] .rail-fastest { background: #d6efe8; color: #08745e; }
+  .rail-hero { display: none; padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
+  .rail-hero-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .rail-hero-title { font-size: 1.38rem; font-weight: 700; letter-spacing: -.02em; color: var(--fg); }
+  .rail-hero-clock { font: 500 .78rem/1 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
+  .rail-hero-sub { margin-top: 5px; font-size: .82rem; color: var(--muted); line-height: 1.45; }
+  .rail-hero-sub strong { color: var(--fg); font-weight: 640; }
+  .mobile-view-tabs {
+    display: none; gap: 4px; padding: 3px; margin: 0 0 10px; border-radius: 10px;
+    background: var(--bg-elev); border: 1px solid var(--line);
+  }
+  .mobile-view-tabs button {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    min-height: 32px; border-radius: 7px; font-size: .8rem; font-weight: 550; transition: background .15s, color .15s;
+  }
+  .mobile-view-tabs button[aria-pressed="true"] { background: rgba(91, 180, 248, 0.2); color: var(--fg); font-weight: 640; }
+  [data-theme="light"] .mobile-view-tabs button[aria-pressed="true"] { background: #dce9ea; color: #08745e; }
+  .metric-lbl { white-space: nowrap; }
+  @media (max-width: 680px) {
+    .mobile-view-tabs { display: flex; }
+    .status-bar { display: none; }
+    .app[data-mview="topo"] .route-rail, .app[data-mview="topo"] .list-section { display: none; }
+    .app[data-mview="routes"] .topo-stage, .app[data-mview="routes"] .filter-bar, .app[data-mview="routes"] .mobile-focus-bar, .app[data-mview="routes"] .list-section, .app[data-mview="routes"] .telemetry-bar { display: none; }
+    .app[data-mview="routes"] .route-rail { max-height: none; border-radius: 14px; }
+    .app[data-mview="routes"] .rail-hero { display: block; }
+    .app[data-mview="routes"] .rail-item { padding: 11px 12px 11px 15px; }
+    .app[data-mview="routes"] .rail-path { font-size: .88rem; }
+    .app[data-mview="routes"] .rail-ms { font-size: .98rem; }
+    .app[data-mview="list"] .topo-workspace, .app[data-mview="list"] .filter-bar, .app[data-mview="list"] .mobile-focus-bar { display: none; }
+  }
 </style>
 </head>
 <body>
-<div class="app">
+<div class="app" data-mview="topo">
 <header class="top">
   <div class="wrap top-inner">
     <div class="brand">
@@ -630,11 +824,38 @@
       <button type="button" class="btn" id="open-editor" hidden>探针与配置</button>
       <button type="button" class="btn" id="refresh" disabled><span id="refresh-label">刷新</span></button>
       <button type="button" class="btn" id="share" disabled hidden>导出快照</button>
+      <div class="seg theme-seg" role="group" aria-label="切换明暗主题">
+        <button type="button" data-theme-set="light" aria-pressed="false" title="日间主题" aria-label="日间主题"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button type="button" data-theme-set="dark" aria-pressed="true" title="夜间主题" aria-label="夜间主题"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+      </div>
       <button type="button" class="btn btn-ghost" id="btn-admin-auth" title="管理员登录以解锁编辑功能">🔒 管理员</button>
     </div>
   </div>
 </header>
 <main class="wrap">
+  <div class="mobile-view-tabs" id="mobile-view-tabs" role="group" aria-label="移动端视图切换">
+    <button type="button" data-mview-set="topo" aria-pressed="true">拓扑</button>
+    <button type="button" data-mview-set="routes" aria-pressed="false">线路</button>
+    <button type="button" data-mview-set="list" aria-pressed="false">明细</button>
+  </div>
+  <dl class="telemetry-bar" id="telemetry-bar" aria-label="实时遥测指标汇总">
+    <div class="kpi-cell">
+      <dt class="kpi-lbl" id="kpi-lbl-1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--good)" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>在线探针</span><span class="kpi-scope-tag" id="kpi-scope-tag" hidden>当前路线</span></dt>
+      <dd class="kpi-row"><span class="kpi-val" id="kpi-val-1">—</span></dd>
+    </div>
+    <div class="kpi-cell">
+      <dt class="kpi-lbl" id="kpi-lbl-2"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-in)" stroke-width="2"><path d="M12 5v14M19 12l-7 7-7-7"/></svg><span>总下行速率</span></dt>
+      <dd class="kpi-row"><span class="kpi-val" id="kpi-val-2">—</span><svg class="kpi-spark" id="kpi-spark-down" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
+    </div>
+    <div class="kpi-cell">
+      <dt class="kpi-lbl" id="kpi-lbl-3"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-out)" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span>总上行速率</span></dt>
+      <dd class="kpi-row"><span class="kpi-val" id="kpi-val-3">—</span><svg class="kpi-spark" id="kpi-spark-up" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
+    </div>
+    <div class="kpi-cell">
+      <dt class="kpi-lbl" id="kpi-lbl-4"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--warn)" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>异常链路</span></dt>
+      <dd class="kpi-row"><span class="kpi-val" id="kpi-val-4">—</span></dd>
+    </div>
+  </dl>
   <div class="status-bar">
     <div class="stats-strip" aria-label="链路状态汇总">
       <span class="stat-chip" data-state="good"><span class="dot"></span>正常 <strong id="count-good">—</strong></span>
@@ -652,6 +873,7 @@
     <span id="notice-actions"></span>
   </div>
   <div class="filter-bar" id="topo-filter-bar" aria-label="按入口或落地筛选拓扑视图"></div>
+  <div class="topo-workspace">
   <section class="topo-stage" id="topo-stage" aria-label="网络拓扑可视化画布">
     <div class="topo-hud-top">
       <span class="topo-hint" id="topo-hint">悬停节点或延迟胶囊高亮对应路线 · 点击查看详情</span>
@@ -677,6 +899,19 @@
       <button type="button" id="zoom-fit" title="自适应居中">⌖</button>
     </div>
   </section>
+  <aside class="route-rail" id="route-rail" aria-label="全链路路线查看">
+    <div class="rail-hero" id="rail-hero">
+      <div class="rail-hero-top"><span class="rail-hero-title" id="rail-hero-title">一切正常</span><span class="rail-hero-clock" id="rail-hero-clock">—</span></div>
+      <div class="rail-hero-sub" id="rail-hero-sub">正在汇总全链路延迟…</div>
+    </div>
+    <div class="rail-head">
+      <span class="rail-title">线路 <span class="kpi-scope-tag" id="rail-count">0</span></span>
+      <button type="button" class="btn btn-ghost btn-xs" id="rail-clear-sel" hidden>恢复全局</button>
+    </div>
+    <div class="rail-isp-bar" id="rail-isp-bar" hidden></div>
+    <div class="rail-list" id="rail-list"><div class="notice" style="margin:6px">正在计算端到端路线…</div></div>
+  </aside>
+  </div>
   <div class="route-trace-panel" id="route-trace-panel" hidden></div>
   <div class="mobile-focus-bar" id="mobile-focus-bar" hidden>
     <div class="mobile-focus-top">
@@ -763,6 +998,49 @@
   const INITIAL_HTML = '<!doctype html>\n<html lang="zh-CN">\n' + document.head.outerHTML + '\n<body>\n' + document.body.innerHTML + '\n</body>\n</html>\n';
   const STORAGE_KEY = 'netdata_topo_ping_v1';
   const TOKEN_KEY = 'netdata_topo_admin_token';
+  const THEME_KEY = 'netdata_topo_theme';
+  const isLightTheme = () => document.documentElement.dataset.theme === 'light';
+  function getThemePalette() {
+    return isLightTheme()
+      ? {
+          nodeTop:'#ffffff', nodeBot:'#f7fafb', glowCol:'#162c35', glowOp:'0.08', glowHiCol:'#08745e', glowHiOp:'0.22',
+          arrDef:'#7b93a0', arrWarn:'#97510a', arrBad:'#a84562', arrEntry:'#c0266e',
+          userBoxBg:'rgba(192,38,110,0.09)', userBoxStroke:'rgba(192,38,110,0.32)', userIcon:'#c0266e',
+          srvBoxBg:'rgba(8,116,94,0.09)', srvBoxStroke:'rgba(8,116,94,0.28)', srvIcon:'#08745e',
+          nodeTitle:'#162c35', nodeSub:'#506773',
+          pillGood:'#08745e', pillWarn:'#97510a', pillBad:'#a84562', pillMuted:'#5f7280', pillPrefix:'#344e5d', pillTr:'#275faa',
+          state:{good:'#08745e', warn:'#97510a', bad:'#a84562', unknown:'#7b93a0', loading:'#7b93a0'}, flowGood:'#08745e',
+          grid:'rgba(20,48,60,0.11)', axis:'#506773', cross:'rgba(52,78,93,0.45)',
+          lineGood:'#08745e', fillGoodTop:'rgba(8,116,94,0.18)', fillGoodBot:'rgba(8,116,94,0.01)', dotHi:'#065f4d',
+          trIn:'#275faa', trInFill:'rgba(39,95,170,0.16)', trOut:'#704ba4', trOutFill:'rgba(112,75,164,0.15)'
+        }
+      : {
+          nodeTop:'#111c2c', nodeBot:'#0a111c', glowCol:'#38bdf8', glowOp:'0.16', glowHiCol:'#5bb4f8', glowHiOp:'0.34',
+          arrDef:'#5b708f', arrWarn:'#f2b56b', arrBad:'#ed93ac', arrEntry:'#e85d9e',
+          userBoxBg:'rgba(122,33,76,0.34)', userBoxStroke:'rgba(232,93,158,0.42)', userIcon:'#f472b6',
+          srvBoxBg:'rgba(26,56,92,0.44)', srvBoxStroke:'rgba(91,180,248,0.3)', srvIcon:'#5bb4f8',
+          nodeTitle:'#e9eff3', nodeSub:'#92a1b1',
+          pillGood:'#75e4c2', pillWarn:'#f2b56b', pillBad:'#ed93ac', pillMuted:'#8a96a5', pillPrefix:'#92a1b1', pillTr:'#8bb6f8',
+          state:{good:'#75e4c2', warn:'#f2b56b', bad:'#ed93ac', unknown:'#64748b', loading:'#64748b'}, flowGood:'#75e4c2',
+          grid:'rgba(100,130,168,0.18)', axis:'#7c93b0', cross:'rgba(158,177,199,0.55)',
+          lineGood:'#75e4c2', fillGoodTop:'rgba(117,228,194,0.22)', fillGoodBot:'rgba(117,228,194,0.01)', dotHi:'#75e4c2',
+          trIn:'#8bb6f8', trInFill:'rgba(139,182,248,0.18)', trOut:'#b4a0ef', trOutFill:'rgba(180,160,239,0.16)'
+        };
+  }
+  function syncThemeUi() {
+    const cur = isLightTheme() ? 'light' : 'dark';
+    document.querySelectorAll('[data-theme-set]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeSet === cur)));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', cur === 'light' ? '#e9eef1' : '#080d14');
+  }
+  function setTheme(next) {
+    if (next === 'light') document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    try { localStorage.setItem(THEME_KEY, next); } catch {}
+    syncThemeUi();
+    lastTopoStructSig = '';
+    renderTopology();
+    if (activeSelection) { drawDetailChart(); drawTrafficChart(); }
+  }
   const RANGES = {
     30: {label:'30 分钟', points:60},
     60: {label:'1 小时', points:90},
@@ -1915,35 +2193,36 @@
       return base - spread / 2 + (spread * idx) / (n - 1);
     };
 
+    const pal = getThemePalette();
     const defs = `<defs>
       <linearGradient id="nodeBg" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#111c2c" stop-opacity="0.96"/>
-        <stop offset="100%" stop-color="#0a111c" stop-opacity="0.98"/>
+        <stop offset="0%" stop-color="${pal.nodeTop}" stop-opacity="0.98"/>
+        <stop offset="100%" stop-color="${pal.nodeBot}" stop-opacity="0.99"/>
       </linearGradient>
       <filter id="nodeGlow" x="-20%" y="-25%" width="140%" height="170%">
-        <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#38bdf8" flood-opacity="0.16"/>
+        <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="${pal.glowCol}" flood-opacity="${pal.glowOp}"/>
       </filter>
       <filter id="nodeGlowHover" x="-22%" y="-28%" width="144%" height="175%">
-        <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#5bb4f8" flood-opacity="0.34"/>
+        <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="${pal.glowHiCol}" flood-opacity="${pal.glowHiOp}"/>
       </filter>
       <marker id="arr-def" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5b708f"/>
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrDef}"/>
       </marker>
       <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24"/>
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrWarn}"/>
       </marker>
       <marker id="arr-bad" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fb7185"/>
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrBad}"/>
       </marker>
       <marker id="arr-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e85d9e"/>
+        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrEntry}"/>
       </marker>
     </defs>`;
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const style = config.settings.edgeStyle || 'curve';
     const showRouteTag = Boolean(config.settings.showRouteTag);
     const structSig = [
-      style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
+      isLightTheme() ? 'L' : 'D', style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
       nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n) && n.role !== 'user')}`).join(';'),
       groups.map(g => `${g.id}|${g.items.length}`).join(';')
     ].join('#');
@@ -1953,7 +2232,7 @@
         const gEl = svg.querySelector(`.node-g[data-node-id="${CSS.escape(node.id)}"]`);
         if (!gEl) continue;
         const st = nodeAggregateState(node.id, edges);
-        const dotColor = STATE_COLORS[st] || '#64748b';
+        const dotColor = pal.state[st] || pal.state.unknown;
         gEl.dataset.state = st;
         gEl.classList.toggle('active', activeSelection?.type === 'node' && activeSelection.id === node.id);
         const dot = gEl.querySelector('.status-dot'), ring = gEl.querySelector('.status-ring'), halo = gEl.querySelector('.status-halo');
@@ -1971,7 +2250,7 @@
         const isUserEdge = nodeMap.get(g.from)?.role === 'user';
         const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
         const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
-        const labelColor = m.stale ? '#6f849e' : m.state === 'bad' ? '#fda4af' : m.state === 'warn' ? '#fcd34d' : m.state === 'good' ? '#6ee7b7' : '#9eb1c7';
+        const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
         const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
         const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
         const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
@@ -2061,14 +2340,14 @@
       if (node.role === 'entry' && !entriesWithUsers.has(node.id)) {
         if (layout.vertical) {
           const cx = p.x + NODE_W / 2;
-          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 34}" r="4.5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 28} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 34}" r="4.5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 28} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
         } else {
           const cy = p.y + NODE_H / 2;
-          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="#e85d9e" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
         }
       }
       const st = nodeAggregateState(node.id, edges);
-      const dotColor = STATE_COLORS[st] || '#64748b';
+      const dotColor = pal.state[st] || pal.state.unknown;
       const isActive = activeSelection?.type === 'node' && activeSelection.id === node.id;
       const isUser = node.role === 'user';
       const flag = (FLAGS[node.flag] || FLAGS.OTHER).svg;
@@ -2083,21 +2362,21 @@
         : '';
       const dotY = hostTraffic && !isUser ? 26 : NODE_H / 2;
       const iconBox = isUser
-        ? `<rect x="14" y="18" width="38" height="38" rx="10" fill="rgba(122,33,76,0.34)" stroke="rgba(232,93,158,0.42)" stroke-width="1"/>
-        <g transform="translate(23,27)" fill="none" stroke="#f472b6" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+        ? `<rect x="14" y="18" width="38" height="38" rx="10" fill="${pal.userBoxBg}" stroke="${pal.userBoxStroke}" stroke-width="1"/>
+        <g transform="translate(23,27)" fill="none" stroke="${pal.userIcon}" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="10" cy="6.2" r="3.4"/><path d="M3.5 17.2c.6-3.4 3.2-5.2 6.5-5.2s5.9 1.8 6.5 5.2"/>
         </g>`
-        : `<rect x="14" y="18" width="38" height="38" rx="10" fill="rgba(26,56,92,0.44)" stroke="rgba(91,180,248,0.3)" stroke-width="1"/>
-        <g transform="translate(23,27)" fill="none" stroke="#5bb4f8" stroke-width="1.5" stroke-linecap="round">
+        : `<rect x="14" y="18" width="38" height="38" rx="10" fill="${pal.srvBoxBg}" stroke="${pal.srvBoxStroke}" stroke-width="1"/>
+        <g transform="translate(23,27)" fill="none" stroke="${pal.srvIcon}" stroke-width="1.5" stroke-linecap="round">
           <rect x="1.5" y="2" width="17" height="6" rx="1.8"/><rect x="1.5" y="11" width="17" height="6" rx="1.8"/>
-          <circle cx="5.2" cy="5" r=".9" fill="#5bb4f8"/><circle cx="5.2" cy="14" r=".9" fill="#5bb4f8"/>
+          <circle cx="5.2" cy="5" r=".9" fill="${pal.srvIcon}"/><circle cx="5.2" cy="14" r=".9" fill="${pal.srvIcon}"/>
         </g>`;
       nodeMarkup += `<g class="node-g${isActive ? ' active' : ''}" data-node-id="${esc(node.id)}" data-role="${esc(node.role)}" data-state="${st}" transform="translate(${p.x},${p.y})">
         <rect class="node-box" width="${NODE_W}" height="${NODE_H}" rx="14" filter="url(#nodeGlow)"/>
         ${iconBox}
-        <text x="64" y="32" fill="#f1f5f9" font-size="14.5" font-weight="640" letter-spacing="-0.01em">${esc(node.name.slice(0, 14))}</text>
+        <text x="64" y="32" fill="${pal.nodeTitle}" font-size="14.5" font-weight="640" letter-spacing="-0.01em">${esc(node.name.slice(0, 14))}</text>
         <g transform="translate(64,43)">${flag}</g>
-        <text x="88" y="53" fill="#8ea4bf" font-size="11.5">${esc(subText.slice(0, hostTraffic && !isUser ? 10 : 15))}</text>
+        <text x="88" y="53" fill="${pal.nodeSub}" font-size="11.5">${esc(subText.slice(0, hostTraffic && !isUser ? 10 : 15))}</text>
         ${ringMarkup}
         <circle class="status-halo" cx="${NODE_W - 20}" cy="${dotY}" r="8.2" fill="${dotColor}" opacity="0.22"/>
         <circle class="status-dot" cx="${NODE_W - 20}" cy="${dotY}" r="4.6" fill="${dotColor}"/>
@@ -2131,12 +2410,12 @@
         const hostName = matchNodeHostName(nodeMap.get(g.from));
         const kbps = edgeTraffic?.totalKbps ?? (hostName ? (trafficState.byHost.get(hostName)?.totalKbps || 0) : 0);
         const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
-        const dotCol = m.state === 'warn' ? '#fbbf24' : '#5eead4';
+        const dotCol = m.state === 'warn' ? pal.arrWarn : pal.flowGood;
         flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"><circle class="flow-dot" r="2.6" fill="${dotCol}" style="color:${dotCol}"><animateMotion dur="${dur}" repeatCount="indefinite" path="${geom.d}"/></circle></g>`;
       }
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
         <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
-        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="#9eb1c7" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="#7c93b0" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="#7dd3fc" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>
+        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="${pal.pillPrefix}" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="${pal.pillTr}" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>
       </g>`;
     }
 
@@ -2180,7 +2459,7 @@
     applyViewport();
   }
 
-  function renderMiniGrid() {
+  function renderMiniGrid(fromPoll = false) {
     const section = byId('list-section');
     section.hidden = !config.settings.showList;
     const grid = byId('mini-grid');
@@ -2238,13 +2517,170 @@
     for (const k of Object.keys(counts)) byId('count-' + k).textContent = attempted ? counts[k] : '—';
     const history = histories.get(range);
     byId('range-note').textContent = '统计与走势：近 ' + RANGES[range].label + (history ? ' · 截至 ' + chartTime.format(history.end) : '');
+    renderRouteRailAndTelemetry(counts, fromPoll);
+  }
+
+  const sparkBuf = {down: [], up: [], lastTs: 0};
+  let selectedRouteKey = null, railIspFilter = 'ALL', cachedAllRoutes = [];
+
+  function computeGlobalTraffic(nodes) {
+    if (!trafficState.byHost.size) return null;
+    const pickHosts = role => [...new Set(nodes.filter(n => n.role === role).map(n => matchNodeHostName(n)).filter(h => h && trafficState.byHost.has(h)))];
+    let hosts = pickHosts('entry');
+    if (!hosts.length) hosts = pickHosts('relay');
+    if (!hosts.length) hosts = [...trafficState.byHost.keys()];
+    let inKbps = 0, outKbps = 0;
+    for (const h of hosts) {
+      const a = trafficState.byHost.get(h);
+      if (a) { inKbps += a.inKbps; outKbps += a.outKbps; }
+    }
+    return {inKbps, outKbps};
+  }
+  function drawKpiSpark(svgEl, vals, color) {
+    if (!svgEl) return;
+    if (!vals.length) { svgEl.innerHTML = ''; return; }
+    const arr = vals.length === 1 ? [vals[0], vals[0]] : vals;
+    const maxV = Math.max(1, ...arr) * 1.15;
+    const pts = arr.map((v, i) => `${(1 + 46 * i / (arr.length - 1)).toFixed(1)},${(16.5 - 14.5 * Math.max(0, v) / maxV).toFixed(1)}`).join(' ');
+    svgEl.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>`;
+  }
+  function renderTelemetryBar(counts, fromPoll) {
+    const {nodes} = getActiveGraph();
+    const tr = computeGlobalTraffic(nodes);
+    if (tr && (!sparkBuf.down.length || fromPoll || Date.now() - sparkBuf.lastTs > 900)) {
+      sparkBuf.lastTs = Date.now();
+      sparkBuf.down.push(tr.inKbps); if (sparkBuf.down.length > 24) sparkBuf.down.shift();
+      sparkBuf.up.push(tr.outKbps); if (sparkBuf.up.length > 24) sparkBuf.up.shift();
+    }
+    const sel = selectedRouteKey ? cachedAllRoutes.find(r => r.key === selectedRouteKey) : null;
+    const scopeTag = byId('kpi-scope-tag');
+    if (scopeTag) scopeTag.hidden = !sel;
+    const setKpi = (idx, label, htmlVal) => {
+      const l = byId('kpi-lbl-' + idx)?.querySelector('span'); if (l) l.textContent = label;
+      const v = byId('kpi-val-' + idx); if (v) v.innerHTML = htmlVal;
+    };
+    const spD = byId('kpi-spark-down'), spU = byId('kpi-spark-up');
+    if (sel) {
+      const valid = sel.hops.length - sel.missing;
+      const badCnt = sel.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
+      const rttTxt = sel.total !== null ? `${num(sel.total, 1)}<small>ms</small>` : '—';
+      setKpi(1, '分段合计（估算）', `<span data-state="${sel.worstState}" style="color:var(--tone,var(--fg))">${rttTxt}</span>`);
+      setKpi(2, '已测分段', `${valid}<small>/ ${sel.hops.length}</small>`);
+      setKpi(3, '路线跳数', `${sel.hops.length}<small>跳 · ${sel.nodeNames.length} 节点</small>`);
+      setKpi(4, '异常分段', `<span data-state="${badCnt ? 'bad' : 'good'}" style="color:${badCnt ? 'var(--bad)' : 'var(--fg)'}">${badCnt}<small>段</small></span>`);
+      if (spD) spD.innerHTML = ''; if (spU) spU.innerHTML = '';
+      return;
+    }
+    const total = counts.good + counts.warn + counts.bad + counts.unknown;
+    const online = counts.good + counts.warn;
+    const abnormal = counts.warn + counts.bad;
+    setKpi(1, '在线探针', attempted ? `<span style="color:var(--good)">${online}</span><small>/ ${total}</small>` : '—');
+    setKpi(2, '总下行速率', tr ? esc(formatRate(tr.inKbps)) : '—');
+    setKpi(3, '总上行速率', tr ? esc(formatRate(tr.outKbps)) : '—');
+    setKpi(4, '异常链路', attempted ? `<span style="color:${counts.bad ? 'var(--bad)' : counts.warn ? 'var(--warn)' : 'var(--fg)'}">${abnormal}<small>段</small></span>` : '—');
+    drawKpiSpark(spD, tr ? sparkBuf.down : [], 'var(--tr-in)');
+    drawKpiSpark(spU, tr ? sparkBuf.up : [], 'var(--tr-out)');
+  }
+
+  function highlightSingleRoute(route) {
+    const svg = byId('topo-svg');
+    if (!svg) return;
+    svg.querySelectorAll('.hi, .hi-main').forEach(el => el.classList.remove('hi', 'hi-main'));
+    if (!route) {
+      svg.classList.remove('has-hover');
+      byId('topo-hint').textContent = defaultHint;
+      lastHoverKey = '';
+      return;
+    }
+    svg.classList.add('has-hover');
+    lastHoverKey = 'route:' + route.key;
+    for (const eid of (route.edgeIds || [])) {
+      svg.querySelectorAll(`[data-edge-id="${CSS.escape(eid)}"]`).forEach(el => el.classList.add('hi', 'hi-main'));
+    }
+    for (const nid of route.nodeIds) {
+      svg.querySelector(`[data-node-id="${CSS.escape(nid)}"]`)?.classList.add('hi');
+      svg.querySelector(`[data-entry-node="${CSS.escape(nid)}"]`)?.classList.add('hi');
+    }
+    const rttTxt = route.total !== null ? `${num(route.total, 1)}${route.missing ? '+' : ''} ms` : '—';
+    byId('topo-hint').textContent = `路线聚焦：${route.nodeNames.join(' → ')} · ${rttTxt} (${route.hops.length} 跳)`;
+  }
+
+  let lastRailCounts = {good:0, warn:0, bad:0, unknown:0};
+  function renderRouteRailAndTelemetry(counts = lastRailCounts, fromPoll = false) {
+    lastRailCounts = counts;
+    const {nodes, edges} = getFilteredGraph();
+    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+    const groupedMap = new Map();
+    for (const e of edges) {
+      const k = e.from + '->' + e.to;
+      if (!groupedMap.has(k)) groupedMap.set(k, {id: k, from: e.from, to: e.to, items: []});
+      groupedMap.get(k).items.push(e);
+    }
+    const groupedAll = [...groupedMap.values()].map(g => {
+      const m = edgeGroupMetrics(g);
+      return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
+    });
+    cachedAllRoutes = enumerateChainRoutes(groupedAll, null, nodeMap);
+    if (selectedRouteKey && !cachedAllRoutes.some(r => r.key === selectedRouteKey)) selectedRouteKey = null;
+    renderTelemetryBar(counts, fromPoll);
+
+    const ispBar = byId('rail-isp-bar'), listEl = byId('rail-list'), cntEl = byId('rail-count'), clrBtn = byId('rail-clear-sel');
+    if (!listEl) return;
+    const userNodes = nodes.filter(n => n.role === 'user');
+    if (railIspFilter !== 'ALL' && !userNodes.some(u => u.id === railIspFilter)) railIspFilter = 'ALL';
+    if (ispBar) {
+      if (userNodes.length > 1) {
+        ispBar.hidden = false;
+        ispBar.innerHTML = `<button type="button" class="rail-isp-btn" data-rail-isp="ALL" aria-pressed="${railIspFilter === 'ALL'}">全部入口</button>` +
+          userNodes.map(u => `<button type="button" class="rail-isp-btn" data-rail-isp="${esc(u.id)}" aria-pressed="${railIspFilter === u.id}">${esc(u.name)}</button>`).join('');
+      } else { ispBar.hidden = true; ispBar.innerHTML = ''; }
+    }
+    const shown = railIspFilter === 'ALL' ? cachedAllRoutes : cachedAllRoutes.filter(r => r.nodeIds[0] === railIspFilter);
+    if (cntEl) cntEl.textContent = String(shown.length);
+    if (clrBtn) clrBtn.hidden = !selectedRouteKey;
+    const hTitle = byId('rail-hero-title'), hClock = byId('rail-hero-clock'), hSub = byId('rail-hero-sub');
+    const fastest = shown.find(r => r.total !== null && r.missing === 0 && r.worstState !== 'bad') || shown[0];
+    if (hTitle) hTitle.textContent = counts.bad ? `异常 ${counts.bad} 段` : counts.warn ? `告警 ${counts.warn} 段` : attempted ? '一切正常' : '连接探测中';
+    if (hClock) hClock.textContent = clock.format(Date.now());
+    if (hSub) {
+      if (fastest && fastest.total !== null) {
+        const fFirst = nodeMap.get(fastest.nodeIds[0]);
+        const fChain = (fFirst?.role === 'user' && fastest.nodeNames.length > 2 ? fastest.nodeNames.slice(1) : fastest.nodeNames).join(' → ');
+        hSub.innerHTML = `最快的是 <strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>。`;
+      } else { hSub.textContent = '等待探测样本完成汇总…'; }
+    }
+    if (!shown.length) { listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
+    listEl.innerHTML = shown.map((r, idx) => {
+      const firstNode = nodeMap.get(r.nodeIds[0]), lastNode = nodeMap.get(r.nodeIds.at(-1));
+      const hasUserLead = firstNode?.role === 'user' && r.nodeNames.length > 2;
+      const titleChain = (hasUserLead ? r.nodeNames.slice(1) : r.nodeNames).join(' → ');
+      const hopBrief = r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ');
+      const subParts = [`${r.hops.length} 段`];
+      if (hasUserLead) subParts.push(firstNode.name);
+      subParts.push(hopBrief + ' ms');
+      const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
+      const isSel = r.key === selectedRouteKey;
+      const fastestTag = (idx === 0 && fastest && r.key === fastest.key && shown.length > 1) ? '<span class="rail-fastest">最快</span>' : '';
+      return `<div class="rail-item${isSel ? ' is-selected' : ''}" data-rail-route="${esc(r.key)}" data-state="${r.worstState}" role="button" tabindex="0">
+        <div class="rail-row-top">
+          <div class="rail-path">${lastNode ? flagSvgHtml(lastNode.flag, 15, 10) : ''}<span class="rail-path-txt">${esc(titleChain)}</span>${fastestTag}</div>
+          <div class="rail-ms" data-state="${r.worstState}">${totalStr}</div>
+        </div>
+        <div class="rail-sub">${esc(subParts.join(' · '))}</div>
+        ${isSel ? `<div class="rail-foot"><button type="button" class="btn btn-primary btn-xs" data-open-route-detail="${esc(r.key)}">线路详情 ›</button><button type="button" class="btn btn-ghost btn-xs" data-clear-rail-sel="1">取消锁定</button></div>` : ''}
+      </div>`;
+    }).join('');
+    if (selectedRouteKey && !fromPoll) {
+      const sr = cachedAllRoutes.find(r => r.key === selectedRouteKey);
+      if (sr) highlightSingleRoute(sr);
+    }
   }
 
   function renderAll(refit = false, fromPoll = false) {
     if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; }
     renderFilterBar();
     renderTopology();
-    renderMiniGrid();
+    renderMiniGrid(fromPoll);
     if (activeSelection) {
       if (fromPoll && (detailChartState.hover !== null || trafficChartState.hover !== null)) {
         if (activeSelection.type === 'edge') drawDetailChart();
@@ -2267,7 +2703,7 @@
     return `<div class="chart-card">
       <div class="chart-card-head">
         <span style="font-size:.84rem;font-weight:600">实时隧道流量 · ${esc(trInfo.host)}</span>
-        <span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(live.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(live.outKbps))}</span></span>
+        <span class="traffic-vals"><span style="color:var(--tr-in)">↓ ${esc(formatRate(live.inKbps))}</span><span style="color:var(--tr-out)">↑ ${esc(formatRate(live.outKbps))}</span></span>
       </div>
       ${tabs}
       <div class="plot" id="traffic-plot" tabindex="0">
@@ -2317,13 +2753,64 @@
     renderDetailDrawer();
   }
 
+  function openRouteDetail(routeKey) {
+    byId('editor-drawer').classList.remove('open');
+    activeSelection = {type:'route', id:routeKey, trafficKey:null};
+    detailChartState.hover = null;
+    trafficChartState.hover = null;
+    byId('detail-drawer').classList.add('open');
+    byId('detail-drawer').setAttribute('aria-hidden', 'false');
+    byId('backdrop').classList.add('open');
+    renderDetailDrawer();
+  }
+
   function renderDetailDrawer() {
     if (!activeSelection) return;
-    const backBtn = byId('detail-back-btn'); if (backBtn) backBtn.hidden = !(activeSelection.type === 'edge' && activeSelection.backNodeId);
+    const backBtn = byId('detail-back-btn');
+    if (backBtn) {
+      backBtn.hidden = !(activeSelection.type === 'edge' && (activeSelection.backNodeId || activeSelection.backRouteKey));
+      backBtn.textContent = activeSelection.backRouteKey ? '← 返回线路' : '← 返回节点';
+    }
     const {nodes, edges} = getActiveGraph();
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const body = byId('detail-body');
     const prevScroll = body.scrollTop;
+    if (activeSelection.type === 'route') {
+      const r = cachedAllRoutes.find(x => x.key === activeSelection.id);
+      if (!r) return closeDrawers();
+      const lastN = nodeMap.get(r.nodeIds.at(-1));
+      byId('detail-title').innerHTML = `${lastN ? flagSvgHtml(lastN.flag, 20, 13) + ' ' : ''}${esc(r.nodeNames.join(' → '))}`;
+      byId('detail-sub').textContent = `全链路分段统计 · 共 ${r.hops.length} 跳（点击任意分段查看完整走势）`;
+      const validCnt = r.hops.length - r.missing;
+      const badCnt = r.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
+      const rttTxt = r.total !== null ? num(r.total, 1) + (r.missing ? '+' : '') + ' ms' : '—';
+      const segCols = ['var(--tr-in)', 'var(--good)', 'var(--tr-out)', 'var(--warn)', 'var(--entry)'];
+      const sumRtt = r.total > 0 ? r.total : 1;
+      const barSpans = r.hops.map((h, i) => {
+        const pct = h.rtt !== null ? Math.max(8, Math.round((h.rtt / sumRtt) * 100)) : 12;
+        return `<span style="flex:${pct} 0 0;background:${segCols[i % segCols.length]}" title="${esc(r.nodeNames[i] + ' → ' + r.nodeNames[i+1])}: ${h.rtt !== null ? num(h.rtt, 1) + ' ms' : '—'}"></span>`;
+      }).join('');
+      const hopRows = r.hops.map((h, i) => {
+        const uId = r.nodeIds[i], vId = r.nodeIds[i + 1];
+        const uN = nodeMap.get(uId), vN = nodeMap.get(vId);
+        const pairId = uId + '->' + vId;
+        const pct = h.rtt !== null && r.total > 0 ? Math.round((h.rtt / r.total) * 100) + '%' : '—';
+        return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="" data-from-route="${esc(r.key)}">
+          <div><div class="ed-item-title"><span class="dot" style="background:${segCols[i % segCols.length]}"></span>${uN ? flagSvgHtml(uN.flag, 14, 9) : ''} ${esc(r.nodeNames[i])} → ${vN ? flagSvgHtml(vN.flag, 14, 9) : ''} ${esc(r.nodeNames[i+1])}</div>
+          <div class="ed-item-sub">第 ${i + 1} 跳 · 占比 ${pct} · ${STATE_LABELS[h.state] || '未知'}</div></div>
+          <div style="display:flex;align-items:center;gap:8px"><div style="font:640 .96rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${h.state}">${h.rtt !== null ? num(h.rtt, 1) + ' ms' : '—'}</div><span style="color:var(--dim);font-size:1rem">›</span></div>
+        </button>`;
+      }).join('');
+      body.innerHTML = `<div class="metric-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+        <div class="metric-box"><div class="metric-lbl">分段合计</div><div class="metric-val" data-state="${r.worstState}" style="color:var(--tone,var(--fg))">${rttTxt}</div></div>
+        <div class="metric-box"><div class="metric-lbl">已测分段</div><div class="metric-val">${validCnt} / ${r.hops.length}</div></div>
+        <div class="metric-box"><div class="metric-lbl">异常分段</div><div class="metric-val" style="color:${badCnt ? 'var(--bad)' : 'var(--good)'}">${badCnt} 段</div></div>
+      </div>
+      <div class="chart-box"><div class="meta-line" style="color:var(--muted)">各跳延迟占比分布</div><div class="route-seg-bar">${barSpans}</div></div>
+      <div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">延迟分段明细 (${r.hops.length})</div><div class="ed-list">${hopRows}</div></div>`;
+      body.scrollTop = prevScroll;
+      return;
+    }
     if (activeSelection.type === 'node') {
       const node = nodeMap.get(activeSelection.id);
       if (!node) return closeDrawers();
@@ -2357,7 +2844,7 @@
       const activeTKey = nodeTrInfo ? (nodeTrInfo.choices.some(c => c.key === activeSelection.trafficKey) ? activeSelection.trafficKey : nodeTrInfo.key) : null;
       const trafficSection = nodeTrInfo
         ? renderTrafficCardHtml(nodeTrInfo, activeTKey) +
-          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:#6ee7b7">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:#7dd3fc">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
+          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:var(--tr-in)">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:var(--tr-out)">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
         : '';
       const groupedMap = new Map();
       for (const e of edges) {
@@ -2496,16 +2983,17 @@
     const x = t => left + (right - left) * (t - start) / (end - start);
     const y = v => bottom - (bottom - top) * v / maxY;
 
+    const pal = getThemePalette();
     ctx.font = '11px ui-monospace, Consolas, monospace';
     ctx.textBaseline = 'middle';
     for (let i = 0; i <= 3; i++) {
       const py = y(i * step);
-      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
-      if (ready) { ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(String(i * step), left - 7, py); }
+      if (ready) { ctx.fillStyle = pal.axis; ctx.textAlign = 'right'; ctx.fillText(String(i * step), left - 7, py); }
     }
     if (!ready) return;
-    ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'left'; ctx.fillText('ms', 2, top);
+    ctx.fillStyle = pal.axis; ctx.textAlign = 'left'; ctx.fillText('ms', 2, top);
     for (let i = 0; i <= 2; i++) {
       const t = start + (end - start) * i / 2;
       ctx.textAlign = ['left','center','right'][i];
@@ -2520,25 +3008,25 @@
     }
     if (seg.length) segs.push(seg);
     const grad = ctx.createLinearGradient(0, top, 0, bottom);
-    grad.addColorStop(0, 'rgba(74, 222, 159, 0.24)'); grad.addColorStop(1, 'rgba(74, 222, 159, 0.01)');
+    grad.addColorStop(0, pal.fillGoodTop); grad.addColorStop(1, pal.fillGoodBot);
     for (const grp of segs) {
       if (grp.length === 1) {
         ctx.beginPath(); ctx.arc(x(grp[0].time), y(grp[0].value), 2.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#4ade9f'; ctx.fill(); continue;
+        ctx.fillStyle = pal.lineGood; ctx.fill(); continue;
       }
       ctx.beginPath();
       grp.forEach((p, i) => i ? ctx.lineTo(x(p.time), y(p.value)) : ctx.moveTo(x(p.time), y(p.value)));
-      ctx.strokeStyle = '#4ade9f'; ctx.lineWidth = 1.9; ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.strokeStyle = pal.lineGood; ctx.lineWidth = 1.9; ctx.lineJoin = 'round'; ctx.stroke();
       ctx.lineTo(x(grp.at(-1).time), bottom); ctx.lineTo(x(grp[0].time), bottom); ctx.closePath();
       ctx.fillStyle = grad; ctx.fill();
     }
     detailChartState.geometry = {data, x};
     if (detailChartState.hover === null) return;
     const idx = Math.min(data.length - 1, Math.max(0, detailChartState.hover)), pt = data[idx], px = x(pt.time);
-    ctx.strokeStyle = 'rgba(158,177,199,0.55)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+    ctx.strokeStyle = pal.cross; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
     ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
     if (Number.isFinite(pt.value)) {
-      ctx.beginPath(); ctx.arc(px, y(pt.value), 3.6, 0, Math.PI * 2); ctx.fillStyle = '#86efac'; ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y(pt.value), 3.6, 0, Math.PI * 2); ctx.fillStyle = pal.dotHi; ctx.fill();
     }
     tip.textContent = chartTime.format(pt.time) + ' · ' + (Number.isFinite(pt.value) ? num(pt.value, 1) + ' ms' : '无成功样本');
     tip.hidden = false;
@@ -2581,17 +3069,18 @@
     const span = Math.max(1, t1 - t0);
     const x = t => left + (right - left) * (t - t0) / span;
     const y = v => bottom - (bottom - top) * v / maxV;
+    const pal = getThemePalette();
     ctx.font = '10.5px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'middle';
     for (let i = 0; i <= 2; i++) {
       const val = maxV * i / 2, py = y(val);
-      ctx.strokeStyle = 'rgba(100,130,168,0.18)'; ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.grid; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
-      if (ready) { ctx.fillStyle = '#7c93b0'; ctx.textAlign = 'right'; ctx.fillText(formatRate(val), left - 6, py); }
+      if (ready) { ctx.fillStyle = pal.axis; ctx.textAlign = 'right'; ctx.fillText(formatRate(val), left - 6, py); }
     }
     if (!ready) return;
     for (let i = 0; i <= 2; i++) {
       const t = t0 + span * i / 2;
-      ctx.fillStyle = '#7c93b0'; ctx.textAlign = ['left','center','right'][i];
+      ctx.fillStyle = pal.axis; ctx.textAlign = ['left','center','right'][i];
       ctx.fillText(clock.format(t), x(t), h - 8);
     }
     const drawArea = (getV, stroke, fillTop) => {
@@ -2603,15 +3092,15 @@
       ctx.lineTo(x(pts.at(-1).time), bottom); ctx.lineTo(x(pts[0].time), bottom); ctx.closePath();
       ctx.fillStyle = g; ctx.fill();
     };
-    drawArea(p => p.outV, '#7dd3fc', 'rgba(125, 211, 252, 0.16)');
-    drawArea(p => p.inV, '#6ee7b7', 'rgba(110, 231, 183, 0.18)');
+    drawArea(p => p.outV, pal.trOut, pal.trOutFill);
+    drawArea(p => p.inV, pal.trIn, pal.trInFill);
     trafficChartState.geometry = {data: pts, x};
     if (trafficChartState.hover === null) return;
     const idx = Math.min(pts.length - 1, Math.max(0, trafficChartState.hover)), pt = pts[idx], px = x(pt.time);
-    ctx.strokeStyle = 'rgba(158,177,199,0.55)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+    ctx.strokeStyle = pal.cross; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
     ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
-    ctx.beginPath(); ctx.arc(px, y(pt.outV), 3.4, 0, Math.PI * 2); ctx.fillStyle = '#7dd3fc'; ctx.fill();
-    ctx.beginPath(); ctx.arc(px, y(pt.inV), 3.4, 0, Math.PI * 2); ctx.fillStyle = '#6ee7b7'; ctx.fill();
+    ctx.beginPath(); ctx.arc(px, y(pt.outV), 3.4, 0, Math.PI * 2); ctx.fillStyle = pal.trOut; ctx.fill();
+    ctx.beginPath(); ctx.arc(px, y(pt.inV), 3.4, 0, Math.PI * 2); ctx.fillStyle = pal.trIn; ctx.fill();
     tip.textContent = `${chartTime.format(pt.time)} · ↓ ${formatRate(pt.inV)} · ↑ ${formatRate(pt.outV)}`;
     tip.hidden = false;
     const tw = tip.offsetWidth;
@@ -3528,7 +4017,7 @@
         let worstState = missing ? 'unknown' : 'good';
         for (const h of hops) if ((stateRank[h.state] ?? 1) > (stateRank[worstState] ?? 0)) worstState = h.state;
         const key = nodeIds.join('>');
-        const cand = {nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), hops, total, missing, worstState};
+        const cand = {key, nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), edgeIds: pathEdges.map(e => e.id), hops, total, missing, worstState};
         const prev = byKey.get(key);
         if (!prev || (cand.missing < prev.missing) || (cand.missing === prev.missing && (cand.total ?? 1e9) < (prev.total ?? 1e9))) byKey.set(key, cand);
         return;
@@ -3835,6 +4324,15 @@
   byId('zoom-fit').onclick = fitView;
   byId('open-editor').onclick = () => openEditor('nodes');
   byId('btn-quick-add-ping').onclick = () => { openEditor('edges'); setTimeout(() => byId('bp-host')?.focus(), 60); };
+  document.querySelectorAll('[data-mview-set]').forEach(btn => btn.onclick = () => {
+    const v = btn.dataset.mviewSet;
+    const app = document.querySelector('.app');
+    if (app) app.dataset.mview = v;
+    document.querySelectorAll('[data-mview-set]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mviewSet === v)));
+    if (v === 'topo') requestAnimationFrame(() => fitView());
+  });
+  document.querySelectorAll('[data-theme-set]').forEach(b => b.onclick = () => setTheme(b.dataset.themeSet));
+  syncThemeUi();
   byId('btn-admin-auth').onclick = () => { if (isAdminUnlocked()) logoutAdmin(); else openAdminAuthModal(); };
   byId('admin-modal-close').onclick = closeAdminAuthModal;
   byId('admin-modal-cancel').onclick = closeAdminAuthModal;
@@ -3843,7 +4341,10 @@
   syncAdminUi();
   byId('editor-close').onclick = closeDrawers;
   byId('detail-close').onclick = closeDrawers;
-  byId('detail-back-btn').onclick = () => { const bid = activeSelection?.backNodeId; if (bid) openNodeDetail(bid); };
+  byId('detail-back-btn').onclick = () => {
+    if (activeSelection?.backRouteKey) return openRouteDetail(activeSelection.backRouteKey);
+    const bid = activeSelection?.backNodeId; if (bid) openNodeDetail(bid);
+  };
   byId('backdrop').onclick = closeDrawers;
   byId('detail-edit-btn').onclick = () => {
     if (!activeSelection) return;
@@ -3859,7 +4360,18 @@
   };
   byId('detail-body').addEventListener('click', ev => {
     const jump = ev.target.closest('[data-jump-edge]');
-    if (jump) { const prevNode = activeSelection?.type === 'node' ? activeSelection.id : null; openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey); if (prevNode && activeSelection) { activeSelection.backNodeId = prevNode; const b = byId('detail-back-btn'); if (b) b.hidden = false; } return; }
+    if (jump) {
+      const prevNode = activeSelection?.type === 'node' ? activeSelection.id : null;
+      const prevRoute = jump.dataset.fromRoute || (activeSelection?.type === 'route' ? activeSelection.id : null);
+      openEdgeDetail(jump.dataset.jumpEdge, jump.dataset.jumpKey);
+      if (activeSelection && (prevNode || prevRoute)) {
+        if (prevNode) activeSelection.backNodeId = prevNode;
+        if (prevRoute) activeSelection.backRouteKey = prevRoute;
+        const b = byId('detail-back-btn');
+        if (b) { b.hidden = false; b.textContent = prevRoute ? '← 返回线路' : '← 返回节点'; }
+      }
+      return;
+    }
     const tTab = ev.target.closest('[data-select-traffic]');
     if (tTab && activeSelection) {
       activeSelection.trafficKey = tTab.dataset.selectTraffic;
@@ -3873,6 +4385,52 @@
       detailChartState.hover = null;
       renderDetailDrawer();
     }
+  });
+  byId('rail-isp-bar')?.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-rail-isp]');
+    if (!btn) return;
+    railIspFilter = btn.dataset.railIsp || 'ALL';
+    renderRouteRailAndTelemetry(lastRailCounts, false);
+  });
+  byId('rail-clear-sel')?.addEventListener('click', () => {
+    selectedRouteKey = null;
+    highlightSingleRoute(null);
+    renderRouteRailAndTelemetry(lastRailCounts, false);
+  });
+  byId('rail-list')?.addEventListener('mouseover', ev => {
+    if (selectedRouteKey) return;
+    const item = ev.target.closest('[data-rail-route]');
+    if (!item) return;
+    const r = cachedAllRoutes.find(x => x.key === item.dataset.railRoute);
+    if (r) highlightSingleRoute(r);
+  });
+  byId('rail-list')?.addEventListener('mouseleave', () => {
+    if (selectedRouteKey) {
+      const sr = cachedAllRoutes.find(x => x.key === selectedRouteKey);
+      highlightSingleRoute(sr || null);
+    } else highlightSingleRoute(null);
+  });
+  byId('rail-list')?.addEventListener('click', ev => {
+    const det = ev.target.closest('[data-open-route-detail]');
+    if (det) { ev.stopPropagation(); openRouteDetail(det.dataset.openRouteDetail); return; }
+    if (ev.target.closest('[data-clear-rail-sel]')) {
+      ev.stopPropagation(); selectedRouteKey = null; highlightSingleRoute(null); renderRouteRailAndTelemetry(lastRailCounts, false); return;
+    }
+    const item = ev.target.closest('[data-rail-route]');
+    if (!item) return;
+    const key = item.dataset.railRoute;
+    if (window.innerWidth <= 680) {
+      selectedRouteKey = key;
+      const sr = cachedAllRoutes.find(x => x.key === key);
+      if (sr) highlightSingleRoute(sr);
+      renderRouteRailAndTelemetry(lastRailCounts, false);
+      openRouteDetail(key);
+      return;
+    }
+    selectedRouteKey = selectedRouteKey === key ? null : key;
+    const sr = selectedRouteKey ? cachedAllRoutes.find(x => x.key === selectedRouteKey) : null;
+    highlightSingleRoute(sr || null);
+    renderRouteRailAndTelemetry(lastRailCounts, false);
   });
   byId('mini-grid').addEventListener('click', ev => {
     const card = ev.target.closest('[data-open-edge]');
