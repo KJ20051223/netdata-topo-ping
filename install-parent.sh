@@ -22,11 +22,11 @@ while [[ $# -gt 0 ]]; do
     --api-port) API_PORT="${2:-6367}"; shift 2 ;;
     --ssl) ENABLE_SSL="1"; shift ;;
     -y|--yes|--non-interactive) NON_INTERACTIVE="1"; shift ;;
-    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+    *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
 
-[[ $EUID -eq 0 ]] || { echo "Please run as root (sudo)." >&2; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "请使用 root 权限（sudo）运行本脚本。" >&2; exit 1; }
 
 if [[ "${NON_INTERACTIVE}" == "0" && -r /dev/tty ]]; then
   echo "======================================================"
@@ -50,17 +50,17 @@ if [[ "${NON_INTERACTIVE}" == "0" && -r /dev/tty ]]; then
   fi
 fi
 
-[[ "${DOMAIN}" =~ ^(_|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$ ]] || { echo "Invalid domain: ${DOMAIN}" >&2; exit 2; }
-[[ "${HTTP_PORT}" =~ ^[0-9]+$ && "${HTTP_PORT}" -ge 1 && "${HTTP_PORT}" -le 65535 ]] || { echo "Invalid --port: ${HTTP_PORT}" >&2; exit 2; }
-[[ "${API_PORT}" =~ ^[0-9]+$ && "${API_PORT}" -ge 1 && "${API_PORT}" -le 65535 ]] || { echo "Invalid --api-port: ${API_PORT}" >&2; exit 2; }
+[[ "${DOMAIN}" =~ ^(_|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$ ]] || { echo "域名格式无效：${DOMAIN}" >&2; exit 2; }
+[[ "${HTTP_PORT}" =~ ^[0-9]+$ && "${HTTP_PORT}" -ge 1 && "${HTTP_PORT}" -le 65535 ]] || { echo "端口无效（需为 1-65535）：${HTTP_PORT}" >&2; exit 2; }
+[[ "${API_PORT}" =~ ^[0-9]+$ && "${API_PORT}" -ge 1 && "${API_PORT}" -le 65535 ]] || { echo "API 端口无效（需为 1-65535）：${API_PORT}" >&2; exit 2; }
 
-echo "[1/5] Installing base dependencies (python3, nginx, curl, netdata)..."
+echo "[1/5] 正在安装基础依赖（python3、nginx、curl、netdata）..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 nginx curl ca-certificates >/dev/null
 if ! command -v netdata >/dev/null 2>&1; then
   if ! apt-get install -y -qq netdata >/dev/null 2>&1; then
-    echo "  -> apt has no netdata candidate; installing via official Netdata kickstart..."
+    echo "  -> 当前系统 apt 源无 netdata 候选包，正在通过官方 kickstart 脚本安装..."
     KS_TMP="$(mktemp)"
     trap 'rm -f "${KS_TMP:-}"' EXIT
     curl -fsSL https://get.netdata.cloud/kickstart.sh -o "${KS_TMP}"
@@ -82,7 +82,7 @@ fetch_file() {
   fi
 }
 
-echo "[2/5] Installing frontend, backend API, and Netdata plugins..."
+echo "[2/5] 正在下载并安装前端页面、后端 API 与 Netdata 轻量插件..."
 mkdir -p "${APP_DIR}" "${DATA_DIR}" "${WEB_DIR}" /etc/netdata/go.d /usr/local/bin
 fetch_file "frontend/index.html" "${WEB_DIR}/index.html"
 fetch_file "backend/probe_api.py" "${APP_DIR}/probe_api.py"
@@ -100,7 +100,7 @@ ND_GRP="$(getent group netdata >/dev/null && echo netdata || echo root)"
 chown "root:${ND_GRP}" "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
 chmod 750 "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
 
-echo "[3/5] Configuring minimalist Netdata parent (127.0.0.1 only)..."
+echo "[3/5] 正在配置极简低占用 Netdata 主控底座（仅监听 127.0.0.1）..."
 ND_ETC="/etc/netdata"
 [[ -d "/opt/netdata/etc/netdata" ]] && ND_ETC="/opt/netdata/etc/netdata"
 mkdir -p "${ND_ETC}"
@@ -167,7 +167,7 @@ fi
 systemctl enable --now netdata
 systemctl restart netdata
 
-echo "[4/5] Configuring netdata-topo-api service & empty-canvas data dir..."
+echo "[4/5] 正在配置后端探针管理服务（netdata-topo-api）与空画布初始化..."
 chmod 755 "${APP_DIR}" "${DATA_DIR}"
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 (
@@ -220,7 +220,7 @@ systemctl daemon-reload
 systemctl enable --now netdata-topo-api
 systemctl restart netdata-topo-api
 
-echo "[5/5] Configuring hardened Nginx site..."
+echo "[5/5] 正在配置安全加固 Nginx 反代与接口白名单..."
 cat > /etc/nginx/conf.d/netdata-topo-zones.conf <<'EOF'
 proxy_cache_path /var/cache/nginx/netdata_api levels=1:2 keys_zone=netdata_api:4m max_size=32m inactive=5m use_temp_path=off;
 limit_req_zone $binary_remote_addr zone=api_data_rl:4m rate=12r/s;
@@ -295,31 +295,31 @@ nginx -t && systemctl enable --now nginx && systemctl reload nginx
 
 SCHEME="http"
 if [[ "${ENABLE_SSL}" == "1" && "${DOMAIN}" != "_" ]]; then
-  echo "[SSL] Installing certbot and requesting HTTPS certificate for ${DOMAIN}..."
+  echo "[SSL] 正在安装 certbot 并为 ${DOMAIN} 自动申请 HTTPS 证书..."
   if apt-get install -y -qq certbot python3-certbot-nginx >/dev/null 2>&1 \
      && certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos --register-unsafely-without-email --redirect </dev/null; then
     SCHEME="https"
   else
-    echo "[WARN] Automatic SSL failed; site is still reachable via HTTP. Check DNS A record and run: certbot --nginx -d ${DOMAIN}" >&2
+    echo "[提示] 自动申请 HTTPS 证书失败，当前仍可通过 HTTP 访问。请确认域名 A 记录生效后手动执行：certbot --nginx -d ${DOMAIN}" >&2
   fi
 fi
 
 DISP_HOST="${DOMAIN}"
 if [[ "${DISP_HOST}" == "_" ]]; then
-  DISP_HOST="$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo '<YOUR_SERVER_IP>')"
+  DISP_HOST="$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo '<你的服务器IP>')"
 fi
 PORT_SUFFIX=""
 [[ ("${SCHEME}" == "http" && "${HTTP_PORT}" != "80") || ("${SCHEME}" == "https" && "${HTTP_PORT}" != "443") ]] && PORT_SUFFIX=":${HTTP_PORT}"
 
 HTTP_WARN=""
-[[ "${SCHEME}" == "http" ]] && HTTP_WARN=$'\n[WARN] Running over plaintext HTTP. Before adding public child agents, enable HTTPS (Cloudflare proxy or certbot) so tokens and probe targets are encrypted.'
+[[ "${SCHEME}" == "http" ]] && HTTP_WARN=$'\n[安全提示] 当前使用明文 HTTP 访问。接入公网子节点前建议开启 HTTPS（套 Cloudflare 代理或使用 certbot）以加密口令与探测目标。'
 
 cat <<EOF
 
 ======================================================
-[OK] netdata-topo-ping Parent installed successfully!
-Web URL     : ${SCHEME}://${DISP_HOST}${PORT_SUFFIX}/
-Admin Token : run 'grep ADMIN_TOKEN ${APP_DIR}/env' on this server
-Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入新机器" to add child nodes!${HTTP_WARN}
+[完成] netdata-topo-ping 主控安装成功！
+访问地址   : ${SCHEME}://${DISP_HOST}${PORT_SUFFIX}/
+管理员口令 : 在本机执行  grep ADMIN_TOKEN ${APP_DIR}/env  查看
+下一步操作 : 打开网页 -> 点击右上角「管理员」解锁 -> 点击「+ 接入新机器」即可添加子节点！${HTTP_WARN}
 ======================================================
 EOF

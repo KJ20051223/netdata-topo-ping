@@ -23,24 +23,24 @@ while [[ $# -gt 0 ]]; do
       systemctl disable --now "${SVC}" 2>/dev/null || true
       rm -rf "/etc/systemd/system/${SVC}.service" "${APP_DIR}" /etc/sysctl.d/99-netdata-topo-agent.conf
       systemctl daemon-reload
-      echo "[OK] ${SVC} uninstalled."
+      echo "[完成] 已卸载 ${SVC} 子节点服务。"
       exit 0 ;;
-    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+    *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
 
-[[ $EUID -eq 0 ]] || { echo "Please run as root (sudo)." >&2; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "请使用 root 权限（sudo）运行本脚本。" >&2; exit 1; }
 [[ -n "${PARENT_URL}" && -n "${AGENT_ID}" && -n "${AGENT_TOKEN}" ]] || {
-  echo "Usage: $0 --url <https://parent-domain> --id <agent-id> --token <agent-token>" >&2
+  echo "用法：$0 --url <https://主控地址> --id <节点ID> --token <节点Token>" >&2
   exit 2
 }
-[[ "${PARENT_URL}" =~ ^https?://[^[:space:]\"\']+$ ]] || { echo "Invalid --url format." >&2; exit 2; }
-[[ "${AGENT_ID}" =~ ^[A-Za-z0-9_-]{2,40}$ ]] || { echo "Invalid --id format." >&2; exit 2; }
-[[ "${AGENT_TOKEN}" =~ ^[A-Za-z0-9_-]{16,128}$ ]] || { echo "Invalid --token format." >&2; exit 2; }
+[[ "${PARENT_URL}" =~ ^https?://[^[:space:]\"\']+$ ]] || { echo "--url 格式无效。" >&2; exit 2; }
+[[ "${AGENT_ID}" =~ ^[A-Za-z0-9_-]{2,40}$ ]] || { echo "--id 格式无效。" >&2; exit 2; }
+[[ "${AGENT_TOKEN}" =~ ^[A-Za-z0-9_-]{16,128}$ ]] || { echo "--token 格式无效。" >&2; exit 2; }
 if [[ "${PARENT_URL}" == http://* ]]; then
-  echo "[WARN] Connecting over plaintext HTTP; use HTTPS in production to protect tokens & probe targets." >&2
+  echo "[安全提示] 当前通过明文 HTTP 连接主控，生产环境建议为主控开启 HTTPS 以加密 Token 与探测目标。" >&2
 fi
-command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "未找到 python3，请先安装 python3。" >&2; exit 1; }
 
 id -u "${USER_NAME}" >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -M "${USER_NAME}"
 AGENT_GID="$(id -g "${USER_NAME}")"
@@ -107,4 +107,4 @@ EOF
 systemctl daemon-reload
 systemctl enable --now "${SVC}"
 sleep 1
-systemctl is-active "${SVC}" >/dev/null && echo "[OK] ${SVC} (${AGENT_ID}) is running and connected to ${PARENT_URL%/}"
+systemctl is-active "${SVC}" >/dev/null && echo "[完成] 子节点 ${AGENT_ID} 已启动并连接到主控：${PARENT_URL%/}"
