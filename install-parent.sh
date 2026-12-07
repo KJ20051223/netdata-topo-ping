@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# One-click Parent (Master) Installer for netdata-topo-ping (Debian / Ubuntu)
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh \
+#     | sudo bash -s -- --domain ping.example.com
+
+DOMAIN="_"
+HTTP_PORT="80"
+API_PORT="6367"
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main}"
+APP_DIR="/opt/netdata-topo-api"
+DATA_DIR="${APP_DIR}/data"
+WEB_DIR="/var/www/netdata-topo-ping"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain) DOMAIN="${2:-_}"; shift 2 ;;
+    --port) HTTP_PORT="${2:-80}"; shift 2 ;;
+    --api-port) API_PORT="${2:-6367}"; shift 2 ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+[[ $EUID -eq 0 ]] || { echo "Please run as root (sudo)." >&2; exit 1; }
+
+echo "[1/5] Installing base dependencies (python3, nginx, curl, netdata)..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq python3 nginx curl ca-certificates >/dev/null
+if ! command -v netdata >/dev/null 2>&1; then
+  if apt-cache show netdata >/dev/null 2>&1; then
+    apt-get install -y -qq netdata >/dev/null
+  else
+    curl -fsSL https://get.netdata.cloud/kickstart.sh | bash -s -- --dont-wait --disable-telemetry --stable-channel
+  fi
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+fetch_file() {
+  local rel="$1" dst="$2"
+  if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/${rel}" ]]; then
+    cp "${SCRIPT_DIR}/${rel}" "${dst}"
+  else
+    curl -fsSL "${REPO_RAW}/${rel}" -o "${dst}"
+  fi
+}
+
+echo "[2/5] Installing frontend, backend API, and Netdata plugins..."
+mkdir -p "${APP_DIR}" "${DATA_DIR}" "${WEB_DIR}" /etc/netdata/go.d /usr/local/bin
+fetch_file "frontend/index.html" "${WEB_DIR}/index.html"
+fetch_file "backend/probe_api.py" "${APP_DIR}/probe_api.py"
+fetch_file "deploy/netdata/light-probe-plugin.py" "/usr/local/bin/light-probe-plugin.py"
+fetch_file "deploy/netdata/agent-ingest-plugin.py" "/usr/local/bin/agent-ingest-plugin.py"
+chmod 644 "${WEB_DIR}/index.html" "${APP_DIR}/probe_api.py"
+chmod 755 /usr/local/bin/light-probe-plugin.py /usr/local/bin/agent-ingest-plugin.py
+
+PLUG_DIR="/usr/libexec/netdata/plugins.d"
+[[ -d "/opt/netdata/usr/libexec/netdata/plugins.d" ]] && PLUG_DIR="/opt/netdata/usr/libexec/netdata/plugins.d"
+mkdir -p "${PLUG_DIR}"
+printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/bin/light-probe-plugin.py "$@"\n' > "${PLUG_DIR}/light_probe.plugin"
+printf '#!/bin/sh\nexport AGENT_METRICS_FILE="%s/agent_metrics.json"\nexec /usr/bin/python3 /usr/local/bin/agent-ingest-plugin.py "$@"\n' "${DATA_DIR}" > "${PLUG_DIR}/agent_ingest.plugin"
+ND_GRP="$(getent group netdata >/dev/null && echo netdata || echo root)"
+chown "root:${ND_GRP}" "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
+chmod 750 "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
+
+echo "[3/5] Configuring minimalist Netdata parent (127.0.0.1 only)..."
+ND_ETC="/etc/netdata"
+[[ -d "/opt/netdata/etc/netdata" ]] && ND_ETC="/opt/netdata/etc/netdata"
+mkdir -p "${ND_ETC}"
+[[ -f "${ND_ETC}/netdata.conf" ]] && cp -p "${ND_ETC}/netdata.conf" "${ND_ETC}/netdata.conf.bak.$(date +%s)"
+cat > "${ND_ETC}/netdata.conf" <<'EOF'
+[global]
+    update every = 1
+[db]
+    mode = dbengine
+    storage tiers = 1
+    dbengine page cache size = 8MiB
+    dbengine multihost disk space = 128MiB
+[ml]
+    enabled = no
+[health]
+    enabled = no
+[statsd]
+    enabled = no
+[cloud]
+    enabled = no
+[web]
+    bind to = 127.0.0.1
+    default port = 19999
+    web server threads = 2
+    allow connections from = localhost
+    allow dashboard from = localhost
+    allow netdata.conf from = localhost
+[plugins]
+    go.d = no
+    light_probe = yes
+    agent_ingest = yes
+    proc = no
+    diskspace = no
+    cgroups = no
+    tc = no
+    idlejitter = no
+    apps = no
+    ebpf = no
+    otel = no
+    systemd-journal = no
+    network-viewer = no
+    debugfs = no
+    ipmi = no
+    nfacct = no
+    perf = no
+    slabinfo = no
+    python.d = no
+    charts.d = no
+    node.d = no
+EOF
+
+ND_GID="$(getent group netdata | cut -d: -f3 || echo 0)"
+if [[ "${ND_GID}" -gt 0 ]]; then
+  echo "net.ipv4.ping_group_range = ${ND_GID} ${ND_GID}" > /etc/sysctl.d/99-netdata-topo-parent.conf
+  sysctl -q -w "net.ipv4.ping_group_range=${ND_GID} ${ND_GID}" 2>/dev/null || true
+fi
+systemctl enable --now netdata
+systemctl restart netdata
+
+echo "[4/5] Configuring netdata-topo-api service & empty-canvas data dir..."
+chmod 755 "${APP_DIR}" "${DATA_DIR}"
+TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+(
+  umask 077
+  [[ -f "${DATA_DIR}/agents.json" ]] || printf '[{"id":"parent","name":"主控本机","type":"local","netdata_dir":"/etc/netdata/go.d"}]\n' > "${DATA_DIR}/agents.json"
+  [[ -f "${DATA_DIR}/probes.json" ]] || printf '[]\n' > "${DATA_DIR}/probes.json"
+  [[ -f "${DATA_DIR}/topology.json" ]] || printf '{"version":2,"nodes":[],"edges":[],"settings":{"autoDiscover":false}}\n' > "${DATA_DIR}/topology.json"
+  if [[ ! -f "${APP_DIR}/env" ]]; then
+    cat > "${APP_DIR}/env" <<EOF
+ADMIN_TOKEN="${TOKEN}"
+TOPO_DATA_DIR="${DATA_DIR}"
+AGENT_METRICS_FILE="${DATA_DIR}/agent_metrics.json"
+LISTEN_HOST="127.0.0.1"
+LISTEN_PORT="${API_PORT}"
+NETDATA_URL="http://127.0.0.1:19999"
+EOF
+  fi
+)
+chmod 600 "${APP_DIR}/env" "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json" "${DATA_DIR}/topology.json"
+
+cat > /etc/systemd/system/netdata-topo-api.service <<EOF
+[Unit]
+Description=Netdata Topo Ping Probe Manager & Scrubbing API
+After=network-online.target netdata.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=MALLOC_ARENA_MAX=1
+EnvironmentFile=${APP_DIR}/env
+ExecStart=/usr/bin/python3 ${APP_DIR}/probe_api.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=${DATA_DIR} /etc/netdata/go.d
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now netdata-topo-api
+systemctl restart netdata-topo-api
+
+echo "[5/5] Configuring hardened Nginx site..."
+cat > /etc/nginx/conf.d/netdata-topo-zones.conf <<'EOF'
+proxy_cache_path /var/cache/nginx/netdata_api levels=1:2 keys_zone=netdata_api:4m max_size=32m inactive=5m use_temp_path=off;
+limit_req_zone $binary_remote_addr zone=api_data_rl:4m rate=12r/s;
+limit_req_zone $binary_remote_addr zone=api_probes_rl:4m rate=2r/s;
+EOF
+mkdir -p /var/cache/nginx/netdata_api
+
+cat > /etc/nginx/sites-available/netdata-topo-ping.conf <<EOF
+server {
+    listen ${HTTP_PORT};
+    listen [::]:${HTTP_PORT};
+    server_name ${DOMAIN};
+    root ${WEB_DIR};
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    location = / { try_files /index.html =404; add_header Cache-Control "no-cache" always; }
+    location = /api/probes/meta {
+        limit_except GET HEAD { deny all; }
+        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
+        proxy_cache netdata_api; proxy_cache_key "probes_meta"; proxy_cache_valid 200 2s; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+    }
+    location ^~ /api/probes {
+        limit_req zone=api_probes_rl burst=15 nodelay;
+        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
+        proxy_read_timeout 70s; client_max_body_size 64k;
+    }
+    location ^~ /api/agent/ {
+        limit_req zone=api_data_rl burst=40 nodelay; access_log off;
+        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
+        proxy_http_version 1.1; client_max_body_size 32k;
+    }
+    location = /api/v3/data {
+        limit_except GET HEAD { deny all; }
+        limit_req zone=api_data_rl burst=25 nodelay; access_log off;
+        if (\$args ~* "(^|&)[^=&]*%[^=&]*=") { return 403; }
+        if (\$args ~* "(^|&)(contexts|after|points|group_by|time_group|tier|options|format)=[^&]*&(.*&)?\2=") { return 403; }
+        if (\$args ~* "(^|&)(nodes|scope_nodes|scope_contexts|instances|dimensions|before)=") { return 403; }
+        if (\$arg_format !~ "^(|json2)\$") { return 403; }
+        if (\$arg_contexts !~ "^(portcheck\.status|portcheck\.latency|ping\.host_packets|ping\.host_rtt|tunnel\.traffic)((%7[cC]|[|])(portcheck\.status|portcheck\.latency|ping\.host_packets|ping\.host_rtt|tunnel\.traffic)){0,4}\$") { return 403; }
+        if (\$arg_after !~ "^-(30|60|300|1800|3600|21600|86400)\$") { return 403; }
+        if (\$arg_points !~ "^(3|30|60|90|120|144|288|300|360|720|4320)\$") { return 403; }
+        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_http_version 1.1;
+        proxy_cache netdata_api; proxy_cache_key "v3d|\$arg_contexts|\$arg_after|\$arg_points|\$arg_group_by|\$arg_time_group|\$arg_tier|\$arg_options|\$arg_format";
+        proxy_cache_bypass \$http_authorization; proxy_no_cache \$http_authorization;
+        proxy_cache_valid 200 1s; proxy_cache_lock on; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+    }
+    location / { return 404; }
+}
+EOF
+ln -sf /etc/nginx/sites-available/netdata-topo-ping.conf /etc/nginx/sites-enabled/netdata-topo-ping.conf
+[[ "${DOMAIN}" == "_" ]] && rm -f /etc/nginx/sites-enabled/default
+nginx -t && systemctl reload nginx
+
+cat <<EOF
+
+======================================================
+[OK] netdata-topo-ping Parent installed successfully!
+Web URL     : http://${DOMAIN}:${HTTP_PORT}/  (configure HTTPS/TLS via certbot or Cloudflare)
+Admin Token : run 'grep ADMIN_TOKEN ${APP_DIR}/env' on this server
+Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入机器" to add child nodes!
+======================================================
+EOF

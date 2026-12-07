@@ -4,7 +4,7 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import hmac, http.client, ipaddress, json, os, queue, re, shlex, socket, subprocess, sys, threading, time
+import hashlib, hmac, http.client, ipaddress, json, os, queue, re, secrets, shlex, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
@@ -14,8 +14,12 @@ AGENTS_FILE = DATA_DIR / "agents.json"
 PROBES_FILE = DATA_DIR / "probes.json"
 TOPO_FILE = DATA_DIR / "topology.json"
 TRAFFIC_FILE = DATA_DIR / "traffic_totals.json"
+AGENT_METRICS_FILE = Path(os.environ.get("AGENT_METRICS_FILE", str(DATA_DIR / "agent_metrics.json")))
 TRAFFIC_LOCK = threading.Lock()
+AGENT_METRICS_LOCK = threading.Lock()
 _TRAFFIC_MEM = None
+_AGENT_METRICS = {}
+_AGENT_SEEN = {}
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
@@ -232,6 +236,8 @@ def ssh_cmd(agent: dict) -> list:
 
 
 def sync_agent(agent: dict, all_probes: list, check_key: str = None):
+    if agent.get("type") == "agent":
+        return
     mine = [p for p in all_probes if p["agent"] == agent["id"]]
     cfg_dir = agent.get("netdata_dir", "/etc/netdata/go.d").rstrip("/")
     files = {
@@ -404,8 +410,29 @@ def sanitize_public_topology(topo):
     return out
 
 
+def _hash_token(tok: str) -> str:
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest()
+
+
+def _flush_agent_metrics():
+    save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS}, mode=0o644)
+
+
 def public_agents(agents: list) -> list:
-    return [{"id": a["id"], "name": a.get("name", a["id"])} for a in agents]
+    now = time.time()
+    out = []
+    for a in agents:
+        aid = a["id"]
+        item = {"id": aid, "name": a.get("name", aid), "type": a.get("type", "local")}
+        if a.get("type") == "agent":
+            seen = max(float(a.get("lastSeen") or 0), float(_AGENT_SEEN.get(aid) or 0))
+            item["online"] = seen > 0 and (now - seen) < 45
+            item["lastSeen"] = int(seen) if seen else 0
+            for k in ("role", "flag"):
+                if a.get(k):
+                    item[k] = a[k]
+        out.append(item)
+    return out
 
 
 def public_meta_probes(probes: list) -> list:
@@ -526,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # Skip noisy 200 logs on high-frequency read endpoints; always log errors & admin ops
-        if len(args) >= 2 and str(args[1]) == "200" and str(args[0]).startswith(("GET /api/v3/data", "GET /api/probes/meta")):
+        if len(args) >= 2 and str(args[1]) in ("200", "304") and str(args[0]).startswith(("GET /api/v3/data", "GET /api/probes/meta", "GET /api/agent/desired", "POST /api/agent/ingest")):
             return
         sys.stderr.write(f"[netdata-topo-api] {self.address_string()} {fmt % args}\n")
 
@@ -572,6 +599,110 @@ class Handler(BaseHTTPRequestHandler):
         with _AUTH_FAIL_LOCK:
             _AUTH_FAILS.pop(ip, None)
         return True
+
+    def check_agent_auth(self):
+        ip = self._client_ip()
+        now = time.monotonic()
+        with _AUTH_FAIL_LOCK:
+            ts_list = [t for t in _AUTH_FAILS.get(ip, []) if now - t < AUTH_FAIL_WINDOW]
+            if len(ts_list) >= AUTH_FAIL_LIMIT:
+                _AUTH_FAILS[ip] = ts_list
+                self.send_json(429, {"ok": False, "error": "Too many failed auth attempts"})
+                return None
+        aid = (self.headers.get("X-Agent-Id") or "").strip()
+        auth = self.headers.get("Authorization") or ""
+        tok = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        with LOCK:
+            agents = load_json(AGENTS_FILE, [])
+        agent = next((a for a in agents if a.get("id") == aid and a.get("type") == "agent" and a.get("token_hash")), None)
+        if not agent or not tok or not hmac.compare_digest(_hash_token(tok).encode("utf-8"), str(agent["token_hash"]).encode("utf-8")):
+            with _AUTH_FAIL_LOCK:
+                ts_list = [t for t in _AUTH_FAILS.get(ip, []) if now - t < AUTH_FAIL_WINDOW]
+                ts_list.append(now)
+                if len(_AUTH_FAILS) >= 256 and ip not in _AUTH_FAILS:
+                    for k in [k for k, v in _AUTH_FAILS.items() if not v or now - v[-1] >= AUTH_FAIL_WINDOW]:
+                        _AUTH_FAILS.pop(k, None)
+                    if len(_AUTH_FAILS) >= 256:
+                        _AUTH_FAILS.pop(next(iter(_AUTH_FAILS)), None)
+                _AUTH_FAILS[ip] = ts_list
+            self.send_json(401, {"ok": False, "error": "Unauthorized agent"})
+            return None
+        with _AUTH_FAIL_LOCK:
+            _AUTH_FAILS.pop(ip, None)
+        _AGENT_SEEN[aid] = time.time()
+        return agent
+
+    def handle_agent_desired(self):
+        agent = self.check_agent_auth()
+        if not agent:
+            return
+        with LOCK:
+            probes = load_json(PROBES_FILE, [])
+        mine = [{
+            "key": p["key"], "mode": p.get("mode", "tcp"), "host": p["host"],
+            "port": p.get("port"), "interval": int(p.get("interval", 1)), "packets": int(p.get("packets", 3))
+        } for p in probes if p.get("agent") == agent["id"]]
+        raw = json.dumps({"ok": True, "agentId": agent["id"], "probes": mine}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = '"' + hashlib.sha256(raw).hexdigest()[:16] + '"'
+        if (self.headers.get("If-None-Match") or "").strip() == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def handle_agent_ingest(self):
+        agent = self.check_agent_auth()
+        if not agent:
+            return
+        try:
+            raw_len = int(self.headers.get("Content-Length", "0") or "0")
+            if raw_len <= 0 or raw_len > 32768:
+                return self.send_json(413 if raw_len > 32768 else 400, {"ok": False, "error": "Invalid body length"})
+            body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+        except Exception:
+            return self.send_json(400, {"ok": False, "error": "Invalid JSON"})
+        items = body.get("results") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return self.send_json(400, {"ok": False, "error": "results list required"})
+        with LOCK:
+            owned = {p["key"]: p for p in load_json(PROBES_FILE, []) if p.get("agent") == agent["id"]}
+        now_ts = time.time()
+        accepted = 0
+        def _clamp_ms(v):
+            try: f = float(v); return round(max(0.0, min(60000.0, f)), 3)
+            except Exception: return None
+        with AGENT_METRICS_LOCK:
+            for it in items[:64]:
+                if not isinstance(it, dict): continue
+                k = str(it.get("key") or "").strip()
+                if k not in owned: continue
+                pdef = owned[k]
+                rec = {"key": k, "agent": agent["id"], "mode": pdef.get("mode", "tcp_only"), "interval": int(pdef.get("interval", 1)), "ts": now_ts}
+                if rec["mode"] in ("tcp", "tcp_only"):
+                    st = it.get("status")
+                    rec["status"] = st if st in ("success", "failed", "timeout") else "failed"
+                    rec["latencyMs"] = _clamp_ms(it.get("latencyMs"))
+                if rec["mode"] in ("tcp", "icmp"):
+                    try: sent = max(0, min(20, int(it.get("sent", 0))))
+                    except Exception: sent = 0
+                    try: rcv = max(0, min(sent, int(it.get("received", 0))))
+                    except Exception: rcv = 0
+                    rec["sent"], rec["received"] = sent, rcv
+                    rec["minMs"], rec["maxMs"], rec["avgMs"] = _clamp_ms(it.get("minMs")), _clamp_ms(it.get("maxMs")), _clamp_ms(it.get("avgMs"))
+                _AGENT_METRICS[k] = rec
+                accepted += 1
+            for dead_k in [dk for dk, dv in _AGENT_METRICS.items() if dv.get("agent") == agent["id"] and dk not in owned]:
+                _AGENT_METRICS.pop(dead_k, None)
+            _flush_agent_metrics()
+        self.send_json(200, {"ok": True, "accepted": accepted})
 
     def handle_netdata_data(self, parsed_url):
         qs = parse_qs(parsed_url.query, keep_blank_values=False)
@@ -636,6 +767,8 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if path == "/api/v3/data":
             return self.handle_netdata_data(parsed)
+        if path == "/api/agent/desired":
+            return self.handle_agent_desired()
         if path == "/api/probes/meta":
             with LOCK:
                 agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
@@ -654,6 +787,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/api/agent/ingest":
+            return self.handle_agent_ingest()
         if not self.check_auth():
             return
         try:
@@ -668,6 +803,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"ok": False, "error": "Invalid JSON body"})
         if not isinstance(body, dict):
             return self.send_json(400, {"ok": False, "error": "JSON object expected"})
+        if path == "/api/probes/agents":
+            name = str(body.get("name") or "").strip()[:40]
+            if not name:
+                return self.send_json(400, {"ok": False, "error": "Agent name required"})
+            role = body.get("role", "entry")
+            if role not in ("user", "entry", "relay", "exit"):
+                role = "entry"
+            flag = body.get("flag", "CN")
+            if flag not in ("CN", "HK", "SG", "JP", "US", "OTHER"):
+                flag = "OTHER"
+            req_id = str(body.get("id") or "").strip()
+            aid = req_id if (req_id and KEY_RE.match(req_id)) else ("ag-" + secrets.token_hex(3))
+            raw_tok = secrets.token_urlsafe(24)
+            entry = {"id": aid, "name": name, "type": "agent", "role": role, "flag": flag, "token_hash": _hash_token(raw_tok), "createdTs": int(time.time()), "lastSeen": 0}
+            with LOCK:
+                agents = load_json(AGENTS_FILE, [])
+                if any(a.get("id") == aid for a in agents):
+                    return self.send_json(409, {"ok": False, "error": "Agent ID already exists"})
+                if len(agents) >= 64:
+                    return self.send_json(400, {"ok": False, "error": "Too many agents"})
+                agents.append(entry)
+                save_json(AGENTS_FILE, agents)
+            return self.send_json(200, {"ok": True, "agent": public_agents([entry])[0], "agentToken": raw_tok})
         if path == "/api/probes/traffic/reset":
             global _TRAFFIC_MEM
             now_ts = int(time.time())
@@ -675,6 +833,28 @@ class Handler(BaseHTTPRequestHandler):
                 _TRAFFIC_MEM = {"sinceTs": now_ts, "lastTs": now_ts, "updatedTs": now_ts, "byTunnel": {}, "byHost": {}}
                 save_json(TRAFFIC_FILE, _TRAFFIC_MEM)
             return self.send_json(200, {"ok": True, "reset": True, "sinceTs": now_ts})
+        if path.startswith("/api/probes/agents/"):
+            aid = unquote(path[len("/api/probes/agents/"):]).strip()
+            if not KEY_RE.match(aid):
+                return self.send_json(400, {"ok": False, "error": "Invalid agent id"})
+            with LOCK:
+                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                target_a = next((a for a in agents if a.get("id") == aid), None)
+                if not target_a:
+                    return self.send_json(404, {"ok": False, "error": "Agent not found"})
+                if target_a.get("type") != "agent":
+                    return self.send_json(400, {"ok": False, "error": "Only pull agents can be deleted via API"})
+                new_agents = [a for a in agents if a.get("id") != aid]
+                removed_keys = {p["key"] for p in probes if p.get("agent") == aid}
+                new_probes = [p for p in probes if p.get("agent") != aid]
+                save_json(AGENTS_FILE, new_agents)
+                save_json(PROBES_FILE, new_probes)
+            _AGENT_SEEN.pop(aid, None)
+            with AGENT_METRICS_LOCK:
+                for rk in removed_keys:
+                    _AGENT_METRICS.pop(rk, None)
+                _flush_agent_metrics()
+            return self.send_json(200, {"ok": True, "deletedAgent": aid, "removedProbes": sorted(removed_keys)})
         if path == "/api/probes/topology":
             if not isinstance(body.get("nodes"), list) or not isinstance(body.get("edges"), list):
                 return self.send_json(400, {"ok": False, "error": "Invalid topology"})
@@ -727,6 +907,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": "Not found"})
         if not self.check_auth():
             return
+        if path.startswith("/api/probes/agents/"):
+            aid = unquote(path[len("/api/probes/agents/"):]).strip()
+            if not KEY_RE.match(aid):
+                return self.send_json(400, {"ok": False, "error": "Invalid agent id"})
+            with LOCK:
+                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                target_a = next((a for a in agents if a.get("id") == aid), None)
+                if not target_a:
+                    return self.send_json(404, {"ok": False, "error": "Agent not found"})
+                if target_a.get("type") != "agent":
+                    return self.send_json(400, {"ok": False, "error": "Only pull agents can be deleted via API"})
+                new_agents = [a for a in agents if a.get("id") != aid]
+                removed_keys = {p["key"] for p in probes if p.get("agent") == aid}
+                new_probes = [p for p in probes if p.get("agent") != aid]
+                save_json(AGENTS_FILE, new_agents)
+                save_json(PROBES_FILE, new_probes)
+            _AGENT_SEEN.pop(aid, None)
+            with AGENT_METRICS_LOCK:
+                for rk in removed_keys:
+                    _AGENT_METRICS.pop(rk, None)
+                _flush_agent_metrics()
+            return self.send_json(200, {"ok": True, "deletedAgent": aid, "removedProbes": sorted(removed_keys)})
         if path == "/api/probes/topology":
             with LOCK:
                 if TOPO_FILE.exists():
@@ -748,6 +950,10 @@ class Handler(BaseHTTPRequestHandler):
                     sync_agent(agent, new_probes)
                 with LOCK:
                     save_json(PROBES_FILE, new_probes)
+                if agent and agent.get("type") == "agent":
+                    with AGENT_METRICS_LOCK:
+                        if _AGENT_METRICS.pop(key, None) is not None:
+                            _flush_agent_metrics()
             self.send_json(200, {"ok": True, "deleted": key})
         except Exception as err:
             self.send_json(500, {"ok": False, "error": str(err)})

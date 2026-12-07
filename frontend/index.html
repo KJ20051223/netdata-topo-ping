@@ -1364,7 +1364,15 @@
       if (!res.ok) return;
       const data = await res.json(); lastMetaFetch = Date.now();
       const prevSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
-      if (Array.isArray(data.agents)) serverMeta.agents = data.agents;
+      if (Array.isArray(data.agents)) {
+        serverMeta.agents = data.agents;
+        if (probeMgr.status === 'ready') {
+          const prevOn = probeMgr.agents.map(a => `${a.id}:${a.online ? 1 : 0}`).join(',');
+          probeMgr.agents = data.agents;
+          const nextOn = probeMgr.agents.map(a => `${a.id}:${a.online ? 1 : 0}`).join(',');
+          if (prevOn !== nextOn && byId('editor-drawer')?.classList.contains('open') && editorTab === 'edges') renderEditor();
+        }
+      }
       serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
       let topoChanged = false;
       const hasHashCfg = /(?:^#|&)cfg=[A-Za-z0-9_-]+/.test(location.hash || '');
@@ -3465,8 +3473,57 @@
   function bindTrafficChartEvents() { bindChartScrub(byId('traffic-plot'), byId('traffic-canvas'), trafficChartState, drawTrafficChart); }
   const probeMgr = {
     token: (() => { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } })(),
-    status: 'idle', msg: '', agents: [], probes: [], confirmDel: null
+    status: 'idle', msg: '', agents: [], probes: [], confirmDel: null, newCmd: null, draft: null
   };
+
+  async function createBackendAgent(payload) {
+    probeMgr.msg = '正在生成节点接入凭证…'; renderEditor();
+    try {
+      const res = await fetch('/api/probes/agents', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      const ag = data.agent;
+      probeMgr.agents = [...probeMgr.agents.filter(a => a.id !== ag.id), ag];
+      const base = location.origin;
+      const cmd = `curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/agent/install-agent.sh | sudo bash -s -- --url '${base}' --id '${ag.id}' --token '${data.agentToken}'`;
+      probeMgr.newCmd = {id: ag.id, name: ag.name, cmd};
+      if (!config.nodes.some(n => n.id === ag.id)) {
+        config.nodes.push({id: ag.id, name: ag.name, flag: ag.flag || payload.flag || 'CN', role: ag.role || payload.role || 'entry', subtitle: `${ROLE_LABELS[ag.role || payload.role || 'entry'] || '节点'} · Agent`});
+        saveConfig();
+      }
+      probeMgr.msg = `已创建节点「${ag.name}」(${ag.id})，在目标机器运行下方一键命令即可上线。`;
+      renderAll(true); renderEditor();
+    } catch (err) {
+      probeMgr.msg = '创建节点失败：' + (err.message || err); renderEditor();
+    }
+  }
+
+  async function deleteBackendAgent(aid) {
+    probeMgr.msg = '正在解绑并移除节点…'; renderEditor();
+    try {
+      const res = await fetch('/api/probes/agents/' + encodeURIComponent(aid), {
+        method: 'DELETE',
+        headers: probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {}
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      probeMgr.agents = probeMgr.agents.filter(a => a.id !== aid);
+      const removed = new Set(data.removedProbes || []);
+      probeMgr.probes = probeMgr.probes.filter(p => p.agent !== aid && !removed.has(p.key));
+      config.edges = config.edges.filter(e => e.from !== aid && e.to !== aid && !removed.has(e.probeKey));
+      config.nodes = config.nodes.filter(n => n.id !== aid);
+      if (probeMgr.newCmd?.id === aid) probeMgr.newCmd = null;
+      saveConfig();
+      probeMgr.msg = `已解绑节点 ${aid}`;
+      renderAll(true); renderEditor();
+    } catch (err) {
+      probeMgr.msg = '解绑失败：' + (err.message || err); renderEditor();
+    }
+  }
 
   function maskHost(host) {
     const s = String(host || '').trim();
@@ -3526,7 +3583,8 @@
         delete base.auto;
         config.nodes.push(base);
       }
-      let peerNode = config.nodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
+      let peerNode = (uiMeta.targetNodeId && config.nodes.find(n => n.id === uiMeta.targetNodeId))
+        || config.nodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
       if (!peerNode) {
         const autoPeer = autoNodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
         peerNode = autoPeer ? {...autoPeer} : {id:'n-' + Date.now().toString(36), name:uiMeta.name, flag:uiMeta.flag, role:uiMeta.role, subtitle:`${ROLE_LABELS[uiMeta.role]} · ${maskHost(p.host)}`};
@@ -3534,8 +3592,10 @@
         if (uiMeta.role === 'user') config.nodes.unshift(peerNode);
         else config.nodes.push(peerNode);
       }
-      const isUser = uiMeta.role === 'user';
+      const isUser = uiMeta.role === 'user' && !uiMeta.targetNodeId;
+      probeMgr.draft = null;
       if (!config.edges.some(e => e.probeKey === p.key)) {
+        config.edges = config.edges.filter(e => !( !e.probeKey && e.from === (isUser ? peerNode.id : agentId) && e.to === (isUser ? agentId : peerNode.id) ));
         config.edges.push({
           id:'e-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
           from: isUser ? peerNode.id : agentId,
@@ -3649,15 +3709,50 @@
       const probeEdges = (config.settings.autoHideRemoved && hasLiveDiscovery ? getActiveGraph().edges : allEdges).filter(e => e.probeKey);
       const staticEdges = allEdges.filter(e => !e.probeKey);
       const mgrCard = probeMgr.status === 'ready' ? (() => {
-        const agOpts = (probeMgr.agents.length ? probeMgr.agents : allNodes.filter(n => n.role === 'entry')).map(a =>
-          `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.id)})</option>`).join('');
-        return `<form class="pub-card" id="backend-probe-form">
+        const draft = probeMgr.draft;
+        const agList = probeMgr.agents.length ? probeMgr.agents : allNodes.filter(n => n.role === 'entry');
+        const agOpts = agList.map(a => {
+          const stTxt = a.type === 'agent' ? (a.online ? ' · 在线' : ' · 等待接入') : '';
+          return `<option value="${esc(a.id)}"${draft?.agent === a.id ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)}${stTxt})</option>`;
+        }).join('');
+        const pullAgents = probeMgr.agents.filter(a => a.type === 'agent');
+        const pullListHtml = pullAgents.length ? `<div class="ed-list" style="margin-top:6px">${pullAgents.map(a => `
+          <div class="ed-item" style="padding:6px 9px">
+            <div class="ed-item-main">
+              <div class="ed-item-title"><span style="color:${a.online ? 'var(--good)' : 'var(--dim)'}">●</span> ${esc(a.name)} <span class="ed-tag">${esc(a.id)}</span></div>
+              <div class="ed-item-sub">${a.online ? 'Agent 在线 · 拖拽画布连线即可新增测速' : '等待运行一键安装命令'}</div>
+            </div>
+            <button type="button" class="btn btn-xs btn-danger" data-del-agent="${esc(a.id)}">解绑</button>
+          </div>`).join('')}</div>` : '';
+        const cmdBox = probeMgr.newCmd ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--good);background:rgba(16,185,129,0.08)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px">
+            <span style="font-size:.75rem;font-weight:600;color:var(--good)">一键接入命令 · ${esc(probeMgr.newCmd.name)}（仅显示一次）</span>
+            <button type="button" class="btn btn-xs btn-primary" id="copy-agent-cmd">复制命令</button>
+          </div>
+          <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>
+        </div>` : '';
+        const onboardCard = `<form class="pub-card" id="backend-agent-form">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <strong style="font-size:.86rem">新增延迟探测（探针模式）</strong>
+            <strong style="font-size:.86rem">+ 接入新机器（免 Netdata · 一键命令）</strong>
             <button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button>
           </div>
           <div class="ed-row">
-            <div class="field"><label>测试机器（第一跳入口）</label><select name="agent">${agOpts}</select></div>
+            <div class="field"><label>机器名称</label><input name="name" required placeholder="如 日本东京 / 香港入口"></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts}</select><select name="role" style="flex:0 0 88px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span class="meta-line" style="font-size:.72rem">目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速</span>
+            <button type="submit" class="btn btn-primary btn-xs">生成一键命令</button>
+          </div>
+          ${cmdBox}${pullListHtml}
+        </form>`;
+        return onboardCard + `<form class="pub-card" id="backend-probe-form">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong style="font-size:.86rem">新增延迟探测（探针模式）${draft ? ` · 连向 ${esc(draft.name)}` : ''}</strong>
+            ${draft ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-clear-draft">清除预填</button>' : ''}
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>发包机器</label><select name="agent">${agOpts}</select></div>
             <div class="field"><label>探测方式（纯延迟）</label><select name="mode" id="bp-mode">
               <option value="tcp_only">仅 TCP 建连延迟（防禁 Ping）</option>
               <option value="tcp">TCP + ICMP 延迟</option>
@@ -3669,8 +3764,8 @@
             <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="443" placeholder="443"></div>
           </div>
           <div class="ed-row">
-            <div class="field"><label>自定义名称（用户 / 节点名）</label><input name="name" required placeholder="如 家宽-电信 / 办公网络"></div>
-            <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts}</select><select name="role" style="flex:0 0 88px"><option value="user" selected>用户</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
+            <div class="field"><label>自定义名称（目标节点名）</label><input name="name" required value="${esc(draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
+            <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts.replace(`value="${draft?.flag || 'CN'}"`, `value="${draft?.flag || 'CN'}" selected`)}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
@@ -3807,6 +3902,23 @@
       const m = bpHost.value.trim().match(/^([^:\s]+):(\d{1,5})$/);
       if (m) { bpHost.value = m[1]; bpPort.value = m[2]; }
     };
+    const agForm = byId('backend-agent-form');
+    if (agForm) agForm.onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(agForm);
+      const name = String(fd.get('name') || '').trim();
+      if (!name) return;
+      createBackendAgent({name, flag: String(fd.get('flag') || 'CN'), role: String(fd.get('role') || 'entry')});
+    };
+    const copyAgBtn = byId('copy-agent-cmd');
+    if (copyAgBtn && probeMgr.newCmd) copyAgBtn.onclick = () => {
+      copyText(probeMgr.newCmd.cmd).then(() => { copyAgBtn.textContent = '已复制 ✓'; setTimeout(() => { copyAgBtn.textContent = '复制命令'; }, 1800); });
+    };
+    host.querySelectorAll('[data-del-agent]').forEach(btn => btn.onclick = () => {
+      if (confirm(`确认解绑并移除机器 ${btn.dataset.delAgent} 及其探测任务？`)) deleteBackendAgent(btn.dataset.delAgent);
+    });
+    const clrDraft = byId('bp-clear-draft');
+    if (clrDraft) clrDraft.onclick = () => { probeMgr.draft = null; renderEditor(); };
     const bpForm = byId('backend-probe-form');
     if (bpForm) bpForm.onsubmit = ev => {
       ev.preventDefault();
@@ -3822,7 +3934,8 @@
       const slug = ascii ? `${agent}-${ascii}`.slice(0, 32).replace(/-+$/, '') : '';
       const key = slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`;
       const role = String(fd.get('role') || 'user'), flag = String(fd.get('flag') || 'CN');
-      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role});
+      const targetNodeId = probeMgr.draft?.targetNodeId || null;
+      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role, targetNodeId});
     };
     host.querySelectorAll('[data-ask-del-probe]').forEach(btn => btn.onclick = () => {
       probeMgr.confirmDel = btn.dataset.askDelProbe; renderEditor();
@@ -4342,6 +4455,14 @@
       byId('topo-svg').querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
       if (cur.dropId && cur.dropId !== cur.fromId) {
         promoteAutoNode(cur.fromId); promoteAutoNode(cur.dropId);
+        const srcAgent = probeMgr.status === 'ready' ? probeMgr.agents.find(a => a.id === cur.fromId) : null;
+        if (srcAgent) {
+          const dstNode = getActiveGraph().allNodes.find(n => n.id === cur.dropId);
+          probeMgr.draft = {agent: srcAgent.id, targetNodeId: cur.dropId, name: dstNode?.name || cur.dropId, flag: dstNode?.flag || 'HK', role: dstNode?.role || 'exit'};
+          openEditor('edges');
+          setTimeout(() => byId('bp-host')?.focus(), 60);
+          return;
+        }
         if (!config.edges.some(e => e.from === cur.fromId && e.to === cur.dropId)) {
           config.edges.push({id:'e-' + Date.now().toString(36), from:cur.fromId, to:cur.dropId, probeKey:'', ipMask:'连线'});
           saveConfig(); renderAll();

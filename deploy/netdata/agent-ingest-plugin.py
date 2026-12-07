@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Zero-dependency Netdata external plugin bridging HTTPS Pull-Agent results
+from probe_api.py (agent_metrics.json) into Netdata dbengine charts."""
+import json, os, re, signal, sys, time
+
+UPDATE_EVERY = max(1, int(sys.argv[1])) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
+METRICS_FILE = os.environ.get("AGENT_METRICS_FILE", "/opt/netdata-topo-api/data/agent_metrics.json")
+STALE_SEC = 300.0
+SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
+
+running = True
+def _stop(_sig, _frame):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+
+def write_lines(lines):
+    global running
+    if not lines:
+        return True
+    try:
+        sys.stdout.write("\n".join(lines) + "\n")
+        sys.stdout.flush()
+        return True
+    except (BrokenPipeError, OSError):
+        running = False
+        return False
+
+def emit_tick(probes: dict, emitted: dict, now: float):
+    out, active = [], set()
+    for key, rec in probes.items():
+        if not isinstance(rec, dict) or not SAFE_KEY_RE.match(str(key)):
+            continue
+        ts = float(rec.get("ts") or 0)
+        if now - ts > STALE_SEC:
+            continue
+        mode = rec.get("mode", "tcp_only")
+        ue = max(1, min(60, int(rec.get("interval") or UPDATE_EVERY)))
+        if mode in ("tcp", "tcp_only"):
+            c_st, c_lt = f"portcheck_{key}.port_0_status", f"portcheck_{key}.port_0_connection_latency"
+            active.update((c_st, c_lt))
+            d1 = f"CHART {c_st} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70020 {ue}"
+            d2 = f"CHART {c_lt} '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70021 {ue}"
+            if emitted.get(c_st) != d1:
+                emitted[c_st], emitted[c_lt] = d1, d2
+                out += [d1, "DIMENSION success success absolute 1 1", "DIMENSION failed failed absolute 1 1", "DIMENSION timeout timeout absolute 1 1", d2, "DIMENSION time time absolute 1 1000"]
+            st = rec.get("status", "failed")
+            out += [f"BEGIN {c_st}", f"SET success = {1 if st == 'success' else 0}", f"SET failed = {1 if st == 'failed' else 0}", f"SET timeout = {1 if st == 'timeout' else 0}", "END"]
+            lat = rec.get("latencyMs")
+            if isinstance(lat, (int, float)):
+                out += [f"BEGIN {c_lt}", f"SET time = {int(round(lat * 1000))}", "END"]
+        if mode in ("tcp", "icmp"):
+            c_pk, c_rt = f"ping_{key}.host_packets_target", f"ping_{key}.host_rtt_target"
+            active.update((c_pk, c_rt))
+            d1 = f"CHART {c_pk} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70030 {ue}"
+            d2 = f"CHART {c_rt} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70031 {ue}"
+            if emitted.get(c_pk) != d1:
+                emitted[c_pk], emitted[c_rt] = d1, d2
+                out += [d1, "DIMENSION received received absolute 1 1", "DIMENSION sent sent absolute 1 1", d2, "DIMENSION min min absolute 1 1000", "DIMENSION max max absolute 1 1000", "DIMENSION avg avg absolute 1 1000"]
+            out += [f"BEGIN {c_pk}", f"SET received = {int(rec.get('received') or 0)}", f"SET sent = {int(rec.get('sent') or 0)}", "END"]
+            if isinstance(rec.get("avgMs"), (int, float)):
+                out += [f"BEGIN {c_rt}", f"SET min = {int(round(float(rec.get('minMs') or 0) * 1000))}", f"SET max = {int(round(float(rec.get('maxMs') or 0) * 1000))}", f"SET avg = {int(round(float(rec['avgMs']) * 1000))}", "END"]
+    for old_cid in list(emitted.keys()):
+        if old_cid not in active:
+            out.append(emitted.pop(old_cid) + " 'obsolete'")
+    return write_lines(out)
+
+def main():
+    emitted, cache, last_mtime = {}, {}, -1.0
+    next_tick = time.monotonic()
+    while running:
+        try:
+            st = os.stat(METRICS_FILE)
+            if st.st_mtime != last_mtime:
+                with open(METRICS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                cache = data.get("probes") if isinstance(data, dict) and isinstance(data.get("probes"), dict) else {}
+                last_mtime = st.st_mtime
+        except FileNotFoundError:
+            cache, last_mtime = {}, -1.0
+        except Exception:
+            pass
+        if not emit_tick(cache, emitted, time.time()):
+            break
+        next_tick += UPDATE_EVERY
+        sleep_s = next_tick - time.monotonic()
+        if sleep_s > 0:
+            time.sleep(sleep_s)
+        else:
+            next_tick = time.monotonic()
+
+if __name__ == "__main__":
+    main()

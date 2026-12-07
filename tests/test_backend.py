@@ -175,6 +175,33 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             probe_api.ADMIN_TOKEN = orig_tok
             probe_api._AUTH_FAILS.clear()
 
+    def test_pull_agent_ingest_isolation_and_plugin_emit(self):
+        import importlib.util
+        # Verify agent-ingest-plugin emits charts & marks obsolete cleanly
+        spec = importlib.util.spec_from_file_location("agent_ingest", ROOT / "deploy" / "netdata" / "agent-ingest-plugin.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        emitted, captured = {}, []
+        orig_w = mod.write_lines
+        mod.write_lines = lambda lines: (captured.extend(lines), True)[1]
+        try:
+            now = mod.time.time()
+            mod.emit_tick({"ag1-hk": {"mode": "tcp", "interval": 1, "ts": now, "status": "success", "latencyMs": 12.5, "sent": 3, "received": 3, "minMs": 10.0, "maxMs": 14.0, "avgMs": 12.0}}, emitted, now)
+            self.assertTrue(any("CHART portcheck_ag1-hk.port_0_status " in l for l in captured))
+            self.assertTrue(any("CHART ping_ag1-hk.host_rtt_target " in l for l in captured))
+            captured.clear()
+            mod.emit_tick({}, emitted, now)
+            self.assertTrue(any(l.endswith(" 'obsolete'") for l in captured))
+        finally:
+            mod.write_lines = orig_w
+        # Verify sync_agent is a no-op for type=='agent' (never invokes SSH)
+        probe_api.sync_agent({"id": "ag-test", "type": "agent", "name": "Test"}, [])
+        # Verify public_agents never leaks token_hash
+        pub = probe_api.public_agents([{"id": "ag-1", "name": "Tokyo", "type": "agent", "token_hash": "deadbeef", "lastSeen": 0}])
+        self.assertNotIn("token_hash", pub[0])
+        self.assertEqual(pub[0]["type"], "agent")
+        self.assertFalse(pub[0]["online"])
+
 
 if __name__ == "__main__":
     unittest.main()

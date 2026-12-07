@@ -5,6 +5,27 @@
 
 ![Preview](docs/preview.png)
 
+## ⚡ 一键部署（主控 + 子节点免 Netdata）
+
+### 1. 主控机一键安装（Debian / Ubuntu）
+一条命令装完精简 Netdata 底座（仅监听 `127.0.0.1`）、前端面板、脱敏与探针管理 API 及安全加固 Nginx：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh \
+  | sudo bash -s -- --domain ping.example.com
+```
+- 如暂未绑定域名，直接去掉 `--domain ...` 即可按 IP:80 启动（公网建议配合 Certbot 或 Cloudflare 开启 HTTPS）。
+- 查看自动生成的管理口令：`sudo grep ADMIN_TOKEN /opt/netdata-topo-api/env`
+
+### 2. 子节点一键接入（免装 Netdata · 免 SSH · ~10 MiB 内存）
+1. 打开网页 → 右上角输入 `ADMIN_TOKEN` 解锁管理员 → 切到「探针与归属」；
+2. 点击 **「+ 接入新机器（生成一键命令）」**，复制命令在目标机器粘贴回车（仅需运行一次）：
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/agent/install-agent.sh \
+     | sudo bash -s -- --url 'https://ping.example.com' --id 'ag-xxxxxx' --token '<AGENT_TOKEN>'
+   ```
+3. 几秒后新机器自动出现在画布上并亮起在线状态；开启「画布拖拽编辑」**直接拉连线**到任意目标节点，填好 IP/端口即可自动开始测速（无需再进终端，删线/改端口自动同步）。
+
 ## 给 AI 的一句话部署提示词
 
 如果你在服务器上使用 Claude Code / Codex / OpenClaw / Antigravity 等 AI 运维助手，直接复制下面这句话发给它即可自动完成适配与部署：
@@ -48,21 +69,26 @@ Netdata 默认全开很重（`eBPF`、`ML`、`health`、全套系统采集插件
 
 ```text
 netdata-topo-ping/
+├── install-parent.sh               # 主控一键安装脚本（精简 Netdata + API + Nginx + 前端）
+├── agent/
+│   ├── topo_agent.py               # 子节点轻量纯 HTTPS 探针 Agent（免 Netdata / 免 SSH / ~10 MiB）
+│   └── install-agent.sh            # 子节点一键接入脚本（支持 --uninstall）
 ├── frontend/
 │   └── index.html                  # 单文件零构建前端（直接部署即可）
 ├── backend/
-│   ├── probe_api.py                # 可选：/api/probes 后端探针管理服务（纯 Python 3 标准库）
-│   ├── install.sh                  # 一键注册 systemd 服务脚本
+│   ├── probe_api.py                # 探针管理、Agent 下发/上报与透明脱敏 API（纯 Python 3 标准库）
+│   ├── install.sh                  # 仅安装后端 systemd 服务脚本
 │   ├── agents.example.json         # 入口机连接清单示例
 │   └── README.md                   # 后端 API 文档与安全机制
 ├── deploy/
-│   ├── nginx.example.conf               # 推荐 Nginx 反代配置（含白名单、微缓存、ssl_reject_handshake）
+│   ├── nginx.example.conf               # 推荐 Nginx 反代配置（含白名单、微缓存、/api/agent/、ssl_reject_handshake）
 │   ├── cloudflare-realip.sh             # 一键生成 Cloudflare 官方回源 IP 与防绕过配置
 │   ├── netdata-port-guard.nft.example   # 独立 nftables 规则：锁死 Netdata 端口仅本机与子机可连
 │   └── netdata/
 │       ├── minimal-parent.example.conf  # 主节点极简低占用配置（单层库 + 8MiB 缓存 + ACL）
-│       ├── minimal-child.example.conf   # 子机极简配置（db=ram + mode=none + 流过滤）
-│       ├── light-probe-plugin.py        # 可选：零派生轻量双栈 TCP/ICMP 插件（替代主节点 go.d.plugin）
+│       ├── minimal-child.example.conf   # 子机极简配置（mode=ram + mode=none + 流过滤）
+│       ├── light-probe-plugin.py        # 零派生轻量双栈 TCP/ICMP 插件（替代主节点 go.d.plugin）
+│       └── agent-ingest-plugin.py       # 主控 Netdata 接收插件（将 HTTPS Agent 上报结果写入 dbengine）
 │       ├── parent-acl.example.conf      # Netdata 主节点 [web] ACL 与子机 stream.conf 过滤模板
 │       ├── portcheck.example.conf       # Netdata go.d/portcheck.conf 示例
 │       ├── ping.example.conf            # Netdata go.d/ping.conf 示例
