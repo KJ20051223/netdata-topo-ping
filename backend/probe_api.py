@@ -18,8 +18,8 @@ LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
 NETDATA_URL = os.environ.get("NETDATA_URL", "http://127.0.0.1:19999")
 SSH_TIMEOUT = int(os.environ.get("SSH_TIMEOUT", "60"))
-ALLOWED_PUBLIC_CONTEXTS = {"portcheck.status|portcheck.latency|ping.host_packets", "ping.host_rtt"}
-ALLOWED_ADMIN_CONTEXTS = {"tunnel.traffic"}
+ALLOWED_PUBLIC_CONTEXTS = {"portcheck.status|portcheck.latency|ping.host_packets", "ping.host_rtt", "tunnel.traffic"}
+ALLOWED_ADMIN_CONTEXTS = set()
 PORTCHECK_SCRUB_RE = re.compile(r"(portcheck_[A-Za-z0-9_-]+\.port_)\d{1,5}(_(?:status|connection_latency))")
 PING_SCRUB_RE = re.compile(r"(ping_[A-Za-z0-9_-]+\.(?:host_packets|host_rtt)_)[A-Za-z0-9_.-]+")
 
