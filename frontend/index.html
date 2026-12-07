@@ -858,12 +858,12 @@
       <dt class="kpi-lbl" id="kpi-lbl-1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--good)" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>在线探针</span><span class="kpi-scope-tag" id="kpi-scope-tag" hidden>当前路线</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-1">—</span></dd>
     </div>
-    <div class="kpi-cell">
-      <dt class="kpi-lbl" id="kpi-lbl-2"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-in)" stroke-width="2"><path d="M12 5v14M19 12l-7 7-7-7"/></svg><span>总下行速率</span></dt>
+    <div class="kpi-cell" title="服务端入站速率（客户端上传，监听端口单边统计）">
+      <dt class="kpi-lbl" id="kpi-lbl-2"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-in)" stroke-width="2"><path d="M12 5v14M19 12l-7 7-7-7"/></svg><span>总入站速率</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-2">—</span><svg class="kpi-spark" id="kpi-spark-down" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
     </div>
-    <div class="kpi-cell">
-      <dt class="kpi-lbl" id="kpi-lbl-3"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-out)" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span>总上行速率</span></dt>
+    <div class="kpi-cell" title="服务端出站速率（客户端下载，监听端口单边统计）">
+      <dt class="kpi-lbl" id="kpi-lbl-3"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-out)" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span>总出站速率</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-3">—</span><svg class="kpi-spark" id="kpi-spark-up" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
     </div>
     <div class="kpi-cell">
@@ -2770,8 +2770,8 @@
     const isAll = vt ? vt.isAll : trafficState.volAllByHost.size > 0;
     if (cell5) {
       cell5.title = isAll && trafficState.sinceTs
-        ? `不限时间永久累计（自 ${chartTime.format(trafficState.sinceTs * 1000)} 起，跨重启保留，每分钟增量更新）`
-        : '近 24 小时累计消耗流量';
+        ? `不限时间永久累计（自 ${chartTime.format(trafficState.sinceTs * 1000)} 起，单边统计：入=服务端入站/上传、出=服务端出站/下载）`
+        : '近 24 小时累计消耗流量（单边统计：入=服务端入站/上传、出=服务端出站/下载）';
     }
     if (sel) {
       const valid = sel.hops.length - sel.missing;
@@ -2786,7 +2786,7 @@
       setKpi(3, '路线跳数', `${sel.hops.length}<small>跳 · ${sel.nodeNames.length} 节点</small>`);
       setKpi(4, '异常分段', `<span data-state="${badCnt ? 'bad' : 'good'}" style="color:${badCnt ? 'var(--bad)' : 'var(--fg)'}">${badCnt}<small>段</small></span>`);
       setKpi(5, eHost ? (isAll ? '入口累计流量' : '入口 24h 流量') : (isAll ? '累计总流量' : '24h 总流量'), (eVol || vt) ? esc(formatBytes((eVol || vt).totalBytes)) : '—');
-      if (sub5) sub5.textContent = (eVol || vt) ? `↓${formatBytes((eVol || vt).inBytes)} ↑${formatBytes((eVol || vt).outBytes)}` : '';
+      if (sub5) sub5.textContent = (eVol || vt) ? `入${formatBytes((eVol || vt).inBytes)} 出${formatBytes((eVol || vt).outBytes)}` : '';
       if (spD) spD.innerHTML = ''; if (spU) spU.innerHTML = '';
       return;
     }
@@ -2794,11 +2794,11 @@
     const online = counts.good + counts.warn;
     const abnormal = counts.warn + counts.bad;
     setKpi(1, '在线探针', attempted ? `<span style="color:var(--good)">${online}</span><small>/ ${total}</small>` : '—');
-    setKpi(2, '总下行速率', tr ? esc(formatRate(tr.inKbps)) : '—');
-    setKpi(3, '总上行速率', tr ? esc(formatRate(tr.outKbps)) : '—');
+    setKpi(2, '总入站速率', tr ? esc(formatRate(tr.inKbps)) : '—');
+    setKpi(3, '总出站速率', tr ? esc(formatRate(tr.outKbps)) : '—');
     setKpi(4, '异常链路', attempted ? `<span style="color:${counts.bad ? 'var(--bad)' : counts.warn ? 'var(--warn)' : 'var(--fg)'}">${abnormal}<small>段</small></span>` : '—');
     setKpi(5, isAll ? '累计总流量' : '24h 总流量', vt ? esc(formatBytes(vt.totalBytes)) : '—');
-    if (sub5) sub5.textContent = vt ? `↓${formatBytes(vt.inBytes)} ↑${formatBytes(vt.outBytes)}` : '';
+    if (sub5) sub5.textContent = vt ? `入${formatBytes(vt.inBytes)} 出${formatBytes(vt.outBytes)}` : '';
     drawKpiSpark(spD, tr ? sparkBuf.down : [], 'var(--tr-in)');
     drawKpiSpark(spU, tr ? sparkBuf.up : [], 'var(--tr-out)');
   }
@@ -2924,7 +2924,7 @@
     return `<div class="chart-card">
       <div class="chart-card-head">
         <span style="font-size:.84rem;font-weight:600">实时隧道流量 · ${esc(trInfo.host)}</span>
-        <span class="traffic-vals"><span style="color:var(--tr-in)">↓ ${esc(formatRate(live.inKbps))}</span><span style="color:var(--tr-out)">↑ ${esc(formatRate(live.outKbps))}</span></span>
+        <span class="traffic-vals"><span style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(live.inKbps))}</span><span style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(live.outKbps))}</span></span>
       </div>
       ${tabs}
       <div class="plot" id="traffic-plot" tabindex="0">
@@ -3066,7 +3066,7 @@
       const activeTKey = nodeTrInfo ? (nodeTrInfo.choices.some(c => c.key === activeSelection.trafficKey) ? activeSelection.trafficKey : nodeTrInfo.key) : null;
       const trafficSection = nodeTrInfo
         ? renderTrafficCardHtml(nodeTrInfo, activeTKey) +
-          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:var(--tr-in)">↓ ${esc(formatRate(t.inKbps))}</span><span style="color:var(--tr-out)">↑ ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
+          `<div class="ed-list">${hTr.items.map(t => `<div class="traffic-row"><strong>${esc(t.tunnel)}</strong><span class="traffic-vals"><span style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(t.inKbps))}</span><span style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(t.outKbps))}</span></span></div>`).join('')}</div>`
         : '';
       const groupedMap = new Map();
       for (const e of edges) {
@@ -3296,7 +3296,7 @@
         const winBytes = (inMean + outMean) * 125 * (range * 60);
         const vt = getTrafficVolTotal(trafficChartState.key);
         const lbl = vt?.isAll ? '总累计' : '近 24h 累计';
-        volNote.textContent = `近 ${RANGES[range].label}消耗 ${formatBytes(winBytes)}${vt ? ` · ${lbl} ${formatBytes(vt.totalBytes)}（↓${formatBytes(vt.inBytes)} ↑${formatBytes(vt.outBytes)}）` : ''}`;
+        volNote.textContent = `近 ${RANGES[range].label}消耗 ${formatBytes(winBytes)}${vt ? ` · ${lbl} ${formatBytes(vt.totalBytes)}（入 ${formatBytes(vt.inBytes)} · 出 ${formatBytes(vt.outBytes)}）` : ''}`;
       }
     }
     const maxV = Math.max(10, ...pts.map(p => Math.max(p.inV, p.outV))) * 1.15;
@@ -3337,7 +3337,7 @@
     ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke(); ctx.setLineDash([]);
     ctx.beginPath(); ctx.arc(px, y(pt.outV), 3.4, 0, Math.PI * 2); ctx.fillStyle = pal.trOut; ctx.fill();
     ctx.beginPath(); ctx.arc(px, y(pt.inV), 3.4, 0, Math.PI * 2); ctx.fillStyle = pal.trIn; ctx.fill();
-    tip.textContent = `${chartTime.format(pt.time)} · ↓ ${formatRate(pt.inV)} · ↑ ${formatRate(pt.outV)}`;
+    tip.textContent = `${chartTime.format(pt.time)} · 入 ${formatRate(pt.inV)} · 出 ${formatRate(pt.outV)}`;
     tip.hidden = false;
     const tw = tip.offsetWidth;
     tip.style.left = Math.max(4, Math.min(w - tw - 4, px + 10 + tw <= w ? px + 10 : px - tw - 10)) + 'px';
