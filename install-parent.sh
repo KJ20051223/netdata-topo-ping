@@ -184,6 +184,10 @@ LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="${API_PORT}"
 NETDATA_URL="http://127.0.0.1:19999"
 EOF
+  elif grep -q '^AGENT_METRICS_FILE=' "${APP_DIR}/env"; then
+    sed -i 's|^AGENT_METRICS_FILE=.*|AGENT_METRICS_FILE="/run/netdata-topo-api/agent_metrics.json"|' "${APP_DIR}/env"
+  else
+    echo 'AGENT_METRICS_FILE="/run/netdata-topo-api/agent_metrics.json"' >> "${APP_DIR}/env"
   fi
 )
 chmod 600 "${APP_DIR}/env" "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json" "${DATA_DIR}/topology.json"
@@ -207,7 +211,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=${DATA_DIR} /etc/netdata/go.d /run/netdata-topo-api
+ReadWritePaths=${DATA_DIR} /etc/netdata/go.d
 
 [Install]
 WantedBy=multi-user.target

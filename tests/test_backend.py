@@ -203,8 +203,16 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             captured.clear()
             mod.emit_tick(sample, emitted, now + 1.0, last_ts)
             self.assertFalse(any(l.startswith("BEGIN ") for l in captured), f"Duplicate emit on stale ts: {captured}")
+            # Third tick where only icmpTs updates must emit ping_* ONLY, NOT re-emit portcheck_*
             captured.clear()
-            mod.emit_tick({}, emitted, now + 2.0, last_ts)
+            sample["ag1-hk"]["tcpTs"] = now
+            sample["ag1-hk"]["icmpTs"] = now + 2.0
+            sample["ag1-hk"]["ts"] = now + 2.0
+            mod.emit_tick(sample, emitted, now + 2.0, last_ts)
+            self.assertTrue(any("BEGIN ping_ag1-hk.host_packets_target" in l for l in captured))
+            self.assertFalse(any("BEGIN portcheck_ag1-hk." in l for l in captured), f"Unexpected TCP re-emit: {captured}")
+            captured.clear()
+            mod.emit_tick({}, emitted, now + 3.0, last_ts)
             self.assertTrue(any(l.endswith(" 'obsolete'") for l in captured))
         finally:
             mod.write_lines = orig_w

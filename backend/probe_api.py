@@ -443,7 +443,8 @@ def _preload_agent_metrics():
 def _flush_agent_metrics(force: bool = False):
     global _AGENT_METRICS_LAST_FLUSH
     now = time.monotonic()
-    if not force and (now - _AGENT_METRICS_LAST_FLUSH) < 0.8:
+    is_tmpfs = str(AGENT_METRICS_FILE).startswith(("/run/", "/dev/shm/"))
+    if not force and not is_tmpfs and (now - _AGENT_METRICS_LAST_FLUSH) < 0.8:
         return
     _AGENT_METRICS_LAST_FLUSH = now
     save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS}, mode=0o644)
@@ -728,6 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                     st = it.get("status")
                     rec["status"] = st if st in ("success", "failed", "timeout") else "failed"
                     rec["latencyMs"] = _clamp_ms(it.get("latencyMs"))
+                    rec["tcpTs"] = now_ts
                 if rec["mode"] in ("tcp", "icmp") and "sent" in it:
                     try: sent = max(0, min(20, int(it.get("sent", 0))))
                     except Exception: sent = 0
@@ -735,6 +737,7 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception: rcv = 0
                     rec["sent"], rec["received"] = sent, rcv
                     rec["minMs"], rec["maxMs"], rec["avgMs"] = _clamp_ms(it.get("minMs")), _clamp_ms(it.get("maxMs")), _clamp_ms(it.get("avgMs"))
+                    rec["icmpTs"] = now_ts
                 _AGENT_METRICS[k] = rec
                 accepted += 1
             for dead_k in [dk for dk, dv in _AGENT_METRICS.items() if dv.get("agent") == agent["id"] and dk not in owned]:

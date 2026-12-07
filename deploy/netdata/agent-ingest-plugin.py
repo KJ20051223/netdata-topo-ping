@@ -40,7 +40,8 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None):
             continue
         mode = rec.get("mode", "tcp_only")
         ue = max(1, min(60, int(rec.get("interval") or UPDATE_EVERY)))
-        is_fresh = ts > float(last_ts.get(key) or 0.0)
+        tcp_ts = float(rec.get("tcpTs") or ts)
+        icmp_ts = float(rec.get("icmpTs") or ts)
         if mode in ("tcp", "tcp_only"):
             c_st, c_lt = f"portcheck_{key}.port_0_status", f"portcheck_{key}.port_0_connection_latency"
             active.update((c_st, c_lt))
@@ -49,12 +50,13 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None):
             if emitted.get(c_st) != d1:
                 emitted[c_st], emitted[c_lt] = d1, d2
                 out += [d1, "DIMENSION success success absolute 1 1", "DIMENSION failed failed absolute 1 1", "DIMENSION timeout timeout absolute 1 1", d2, "DIMENSION time time absolute 1 1000"]
-            if is_fresh and rec.get("status") in ("success", "failed", "timeout"):
+            if tcp_ts > float(last_ts.get((key, "tcp")) or 0.0) and rec.get("status") in ("success", "failed", "timeout"):
                 st = rec["status"]
                 out += [f"BEGIN {c_st}", f"SET success = {1 if st == 'success' else 0}", f"SET failed = {1 if st == 'failed' else 0}", f"SET timeout = {1 if st == 'timeout' else 0}", "END"]
                 lat = rec.get("latencyMs")
                 if isinstance(lat, (int, float)):
                     out += [f"BEGIN {c_lt}", f"SET time = {int(round(lat * 1000))}", "END"]
+                last_ts[(key, "tcp")] = tcp_ts
         if mode in ("tcp", "icmp"):
             c_pk, c_rt = f"ping_{key}.host_packets_target", f"ping_{key}.host_rtt_target"
             active.update((c_pk, c_rt))
@@ -63,17 +65,16 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None):
             if emitted.get(c_pk) != d1:
                 emitted[c_pk], emitted[c_rt] = d1, d2
                 out += [d1, "DIMENSION received received absolute 1 1", "DIMENSION sent sent absolute 1 1", d2, "DIMENSION min min absolute 1 1000", "DIMENSION max max absolute 1 1000", "DIMENSION avg avg absolute 1 1000"]
-            if is_fresh and "sent" in rec:
+            if icmp_ts > float(last_ts.get((key, "icmp")) or 0.0) and "sent" in rec:
                 out += [f"BEGIN {c_pk}", f"SET received = {int(rec.get('received') or 0)}", f"SET sent = {int(rec.get('sent') or 0)}", "END"]
                 if isinstance(rec.get("avgMs"), (int, float)):
                     out += [f"BEGIN {c_rt}", f"SET min = {int(round(float(rec.get('minMs') or 0) * 1000))}", f"SET max = {int(round(float(rec.get('maxMs') or 0) * 1000))}", f"SET avg = {int(round(float(rec['avgMs']) * 1000))}", "END"]
-        if is_fresh:
-            last_ts[key] = ts
+                last_ts[(key, "icmp")] = icmp_ts
     for old_cid in list(emitted.keys()):
         if old_cid not in active:
             out.append(emitted.pop(old_cid) + " 'obsolete'")
     for old_k in list(last_ts.keys()):
-        if old_k not in probes:
+        if (old_k[0] if isinstance(old_k, tuple) else old_k) not in probes:
             last_ts.pop(old_k, None)
     return write_lines(out)
 
