@@ -55,12 +55,24 @@ def save_json(path: Path, obj, mode: int = 0o600):
     tmp.replace(path)
 
 
+NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
 def is_forbidden_ip(ip) -> bool:
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+    for attr in ("ipv4_mapped", "sixtofour"):
+        sub = getattr(ip, attr, None)
+        if sub is not None and is_forbidden_ip(sub):
+            return True
+    teredo = getattr(ip, "teredo", None)
+    if isinstance(teredo, tuple):
+        for sub in teredo:
+            if sub is not None and is_forbidden_ip(sub):
+                return True
+    if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         return True
     if ip.version == 4 and ip in CGNAT_NET:
+        return True
+    if ip.version == 6 and any(ip in net for net in NAT64_NETS):
         return True
     return False
 
@@ -244,7 +256,9 @@ def sync_agent(agent: dict, all_probes: list, check_key: str = None):
             tmp = Path(path_str + ".tmp")
             tmp.write_text(merge_yaml(existing_map[path_str], block), encoding="utf-8")
             tmp.replace(fp)
-        subprocess.run(["sh", "-c", reload_cmd], check=False, timeout=30)
+        rl = subprocess.run(["sh", "-c", reload_cmd], capture_output=True, text=True, check=False, timeout=30)
+        if rl.returncode != 0:
+            sys.stderr.write(f"[netdata-topo-api] local reload warn ({agent['id']}): rc={rl.returncode} {rl.stderr.strip()}\n")
         return
     q_dir = shlex.quote(cfg_dir)
     for path_str, block in files.items():
@@ -254,7 +268,9 @@ def sync_agent(agent: dict, all_probes: list, check_key: str = None):
         w = subprocess.run(base + [remote_write], input=merged, text=True, capture_output=True, timeout=SSH_TIMEOUT)
         if w.returncode != 0:
             raise RuntimeError(f"SSH write failed ({agent['id']}:{path_str}): {w.stderr.strip()}")
-    subprocess.run(base + [reload_cmd], check=False, timeout=SSH_TIMEOUT)
+    rl = subprocess.run(base + [reload_cmd], capture_output=True, text=True, check=False, timeout=SSH_TIMEOUT)
+    if rl.returncode != 0:
+        sys.stderr.write(f"[netdata-topo-api] remote reload warn ({agent['id']}): rc={rl.returncode} {rl.stderr.strip()}\n")
 def mask_host(h: str) -> str:
     return "已脱敏" if str(h or "").strip() else ""
 
@@ -276,19 +292,22 @@ def scrub_obj(obj):
 def scrub_netdata_payload(data: dict) -> dict:
     if not isinstance(data, dict):
         return data
-    summary = data.get("summary")
-    if isinstance(summary, dict):
-        summary["labels"] = []
-        if isinstance(summary.get("nodes"), list):
-            summary["nodes"] = [{k: n[k] for k in ("mg", "nm", "ni", "nd") if k in n} for n in summary["nodes"] if isinstance(n, dict)]
-        for key in ("instances", "contexts", "dimensions"):
-            if key in summary:
-                summary[key] = scrub_obj(summary[key])
-    if isinstance(data.get("result"), dict) and "labels" in data["result"]:
-        data["result"]["labels"] = scrub_obj(data["result"]["labels"])
-    for sec in ("db", "view"):
-        if isinstance(data.get(sec), dict) and "dimensions" in data[sec]:
-            data[sec]["dimensions"] = scrub_obj(data[sec]["dimensions"])
+    for k, v in list(data.items()):
+        if k == "data":
+            continue
+        if k == "summary" and isinstance(v, dict):
+            v["labels"] = []
+            if isinstance(v.get("nodes"), list):
+                v["nodes"] = [{nk: n[nk] for nk in ("mg", "nm", "ni", "nd") if nk in n} for n in v["nodes"] if isinstance(n, dict)]
+            for sk in list(v.keys()):
+                if sk not in ("labels", "nodes"):
+                    v[sk] = scrub_obj(v[sk])
+        elif k == "result" and isinstance(v, dict):
+            for rk in list(v.keys()):
+                if rk != "data":
+                    v[rk] = scrub_obj(v[rk])
+        else:
+            data[k] = scrub_obj(v)
     return data
 
 
@@ -345,7 +364,7 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
     return json.dumps(scrub_netdata_payload(json.loads(text)), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-_SENSITIVE_TEXT_RE = re.compile(r"(\d{1,3}\.\d{1,3}|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:|[a-zA-Z0-9-]+\.[a-zA-Z]{2,}|\*)")
+_SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)")
 _NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
 _EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs")
 _SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag")
@@ -359,6 +378,8 @@ def sanitize_public_topology(topo):
         if not isinstance(n, dict) or not isinstance(n.get("id"), str):
             continue
         cn = {k: n[k] for k in _NODE_KEYS if k in n}
+        if isinstance(cn.get("name"), str) and _SENSITIVE_TEXT_RE.search(cn["name"]):
+            cn["name"] = "已脱敏节点"
         sub = cn.get("subtitle")
         if isinstance(sub, str) and _SENSITIVE_TEXT_RE.search(sub):
             cn["subtitle"] = ""
@@ -505,11 +526,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.stderr.write(f"[netdata-topo-api] {self.address_string()} {fmt % args}\n")
 
-    def send_json(self, code: int, obj: dict):
+    def send_json(self, code: int, obj: dict, cache_control: str = "no-store"):
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -553,16 +574,18 @@ class Handler(BaseHTTPRequestHandler):
         if tier not in {"0", "1", "2"}:
             tier = "0"
         options = (qs.get("options") or ["minify"])[0]
-        if options not in {"minify", "unaligned|minify", ""}:
+        if options not in {"minify", "unaligned|minify"}:
             options = "minify"
+        fmt = (qs.get("format") or [""])[0].strip().lower()
+        if fmt not in {"", "json2"}:
+            return self.send_json(403, {"ok": False, "error": "Format not allowed"})
         clean_params = {
             "contexts": contexts, "after": str(after), "points": str(points),
-            "group_by": group_by, "time_group": time_group, "tier": tier
+            "group_by": group_by, "time_group": time_group, "tier": tier,
+            "options": options
         }
-        if options:
-            clean_params["options"] = options
-        if (qs.get("format") or [""])[0] in {"json2", "json"}:
-            clean_params["format"] = qs["format"][0]
+        if fmt == "json2":
+            clean_params["format"] = "json2"
         try:
             raw_upstream = fetch_netdata_raw(urlencode(clean_params), timeout=15)
             raw = scrub_netdata_fast_bytes(raw_upstream) if contexts in ALLOWED_PUBLIC_CONTEXTS else raw_upstream
@@ -593,7 +616,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {
                 "ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes),
                 "topology": topology, "trafficTotals": get_traffic_totals_public()
-            })
+            }, cache_control="public, max-age=2")
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})
         if not self.check_auth():
@@ -649,13 +672,20 @@ class Handler(BaseHTTPRequestHandler):
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})
         try:
+            with LOCK:
+                agents_snap = load_json(AGENTS_FILE, [])
+            probe = validate_probe(body, agents_snap)
             with SYNC_LOCK:
                 with LOCK:
                     agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
-                probe = validate_probe(body, agents)
+                old_probe = next((p for p in probes if p["key"] == probe["key"]), None)
                 new_probes = [p for p in probes if p["key"] != probe["key"]] + [probe]
                 agent = next(a for a in agents if a["id"] == probe["agent"])
                 sync_agent(agent, new_probes, check_key=probe["key"])
+                if old_probe and old_probe.get("agent") != probe["agent"]:
+                    old_agent = next((a for a in agents if a["id"] == old_probe["agent"]), None)
+                    if old_agent:
+                        sync_agent(old_agent, new_probes)
                 with LOCK:
                     save_json(PROBES_FILE, new_probes)
             self.send_json(200, {"ok": True, "probe": probe})
@@ -708,6 +738,17 @@ if __name__ == "__main__":
         sys.exit(0)
     print(f"netdata-topo-api listening on http://{LISTEN_HOST}:{LISTEN_PORT}")
     threading.Thread(target=_traffic_bg_loop, daemon=True).start()
+    _CONN_SEM = threading.BoundedSemaphore(32)
     class _Srv(ThreadingHTTPServer):
         request_queue_size = 64
+        daemon_threads = True
+        def process_request_thread(self, request, client_address):
+            if not _CONN_SEM.acquire(timeout=5):
+                try: request.close()
+                except Exception: pass
+                return
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                _CONN_SEM.release()
     _Srv((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()

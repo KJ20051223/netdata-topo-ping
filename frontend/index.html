@@ -1254,7 +1254,7 @@
     }, 300);
   }
   function saveConfig(syncServer = true) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch {}
+    if (!hashPreviewMode) try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch {}
     if (syncServer) pushTopologyToServer();
   }
 
@@ -1737,6 +1737,10 @@
     return out;
   }
 
+  function trafficAuthHeaders() {
+    return (isAdminUnlocked() && probeMgr.token) ? {'Authorization': 'Bearer ' + probeMgr.token} : {};
+  }
+
   async function fetchTrafficLive(signal) {
     if (standalone || demoMode) return;
     try {
@@ -1744,7 +1748,7 @@
         contexts:'tunnel.traffic', after:'-30', points:'3',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal, headers:trafficAuthHeaders(), cache:'no-store'});
       if (!res.ok) return;
       const parsed = parseTrafficJson(await res.json());
       if (!parsed || !parsed.size) return;
@@ -1770,7 +1774,7 @@
         contexts:'tunnel.traffic', after:String(-selected * 60), points:String(RANGES[selected].points),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal, headers:trafficAuthHeaders(), cache:'no-store'});
       if (!res.ok) return;
       const parsed = parseTrafficJson(await res.json());
       if (!parsed || !parsed.size) return;
@@ -1789,7 +1793,7 @@
         contexts:'tunnel.traffic', after:'-86400', points:'288',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal:ctrl.signal, cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal:ctrl.signal, headers:trafficAuthHeaders(), cache:'no-store'});
       if (!res.ok) { trafficState.next24h = Date.now() + 30000; return; }
       const json = await res.json();
       const step = Number(json?.view?.update_every) || 300;
@@ -2568,7 +2572,7 @@
       const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
       const isUserEdge = nodeMap.get(g.from)?.role === 'user';
       const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
-      const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillDef;
+      const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
       const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
@@ -3896,7 +3900,8 @@
         conn = true;
       }
       const fig = valid.length ? `<svg viewBox="0 0 320 75" preserveAspectRatio="none"><path class="g" d="M4 6H316M4 37.5H316M4 69H316"/><path class="t" d="${path}"/>${dots}</svg>` : '<p class="empty">暂无成功建连样本</p>';
-      return `<article><h2>${esc(from)} → ${esc(to)}</h2><dl><div><dt>TCP 失败率</dt><dd><b>${ratio(failures, probes)}${probes ? '<small>%</small>' : ''}</b><span>${probes ? failures + ' / ' + probes + ' 次' : '暂无有效采样'}</span></dd></div><div><dt>ICMP 丢包率</dt><dd><b>${ratio(lost, sent)}${sent ? '<small>%</small>' : ''}</b><span>${sent ? lost + ' / ' + sent + ' 包' : '暂无有效采样'}</span></dd></div></dl><figure>${fig}<figcaption><span>均值 <b>${mean}</b></span><span>峰值 <b>${peak}</b></span></figcaption></figure></article>`;
+      const fDisp = failures > 0 && Math.round(failures) === 0 ? '<1' : String(Math.round(failures));
+      return `<article><h2>${esc(from)} → ${esc(to)}</h2><dl><div><dt>TCP 失败率</dt><dd><b>${ratio(failures, probes)}${probes ? '<small>%</small>' : ''}</b><span>${probes ? fDisp + ' / ' + Math.round(probes) + ' 次' : '暂无有效采样'}</span></dd></div><div><dt>ICMP 丢包率</dt><dd><b>${ratio(lost, sent)}${sent ? '<small>%</small>' : ''}</b><span>${sent ? Math.round(lost) + ' / ' + Math.round(sent) + ' 包' : '暂无有效采样'}</span></dd></div></dl><figure>${fig}<figcaption><span>均值 <b>${mean}</b></span><span>峰值 <b>${peak}</b></span></figcaption></figure></article>`;
     }).join('');
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Netdata 链路拓扑监控 · 离线快照</title><style>:root{color-scheme:dark;--bg:#080d14;--panel:#0f1826;--line:#26374e;--fg:#eef4fb;--soft:#9eb1c7;--accent:#4ade9f;font:100%/1.5 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg)}main{width:min(calc(100% - 32px),960px);margin:auto;padding:28px 0}h1,h2,p,dl,dd,figure{margin:0}header{padding-bottom:14px;border-bottom:1px solid var(--line)}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}article{padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px}dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}dt,dd span,figcaption{color:var(--soft);font-size:.8rem}dd b{font-size:1.3rem}dd span{display:block}figure{border-top:1px solid var(--line);padding-top:6px}svg{width:100%;height:75px;display:block}svg path{fill:none;vector-effect:non-scaling-stroke}.g{stroke:var(--line)}.t{stroke:var(--accent);stroke-width:1.7}svg circle{fill:var(--accent)}figcaption{display:flex;justify-content:space-between;margin-top:4px}@media(max-width:600px){section{grid-template-columns:1fr}}</style></head><body><main><header><h1>Netdata 链路拓扑监控 · 离线快照</h1><p style="color:var(--soft);font-size:.85rem;margin-top:4px">${esc(RANGES[selected].label)}窗口 · ${esc(snapshotTime.format(history.start))} 至 ${esc(snapshotTime.format(history.end))}（UTC+8）· 刻度 0–${ceiling} ms</p></header><section>${cards}</section></main></body></html>`;
   }

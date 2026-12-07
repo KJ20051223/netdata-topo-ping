@@ -26,31 +26,50 @@ assert.match(html, /hashPreviewMode/, '#cfg= must enter read-only preview mode')
 assert.match(html, /pal\.pillGood/, 'renderTopology must use theme palette for pill text');
 assert.match(html, /MAX_STEPS\s*=\s*8000/, 'enumerateChainRoutes must cap DFS steps');
 assert.match(html, /failW\s*=\s*\(sTo/, 'parseData must compute continuous failure weights');
+assert.doesNotMatch(html, /pal\.pillDef/, 'pal.pillDef typo must not exist');
+assert.match(html, /if\s*\(!hashPreviewMode\)\s*try\s*\{\s*localStorage\.setItem/, 'hashPreviewMode must not overwrite localStorage');
+assert.match(html, /function trafficAuthHeaders/, 'traffic fetches must attach auth header when admin unlocked');
 console.log('[OK] frontend audit fix assertions passed');
 
-// 3. Test demo/preview_server.js handles POST /api/probes/topology & malformed JSON without crashing
+// 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
 const port = 18923;
 const srv = spawn(process.execPath, [path.join(ROOT, 'demo', 'preview_server.js')], {
-  env: { ...process.env, PORT: String(port), ADMIN_TOKEN: 'testtok' },
+  env: { ...process.env, PORT: String(port), ADMIN_TOKEN: 'secret_demo_tok' },
   stdio: 'pipe'
 });
 await new Promise(r => setTimeout(r, 400));
 try {
+  const r0 = await fetch(`http://127.0.0.1:${port}/api/probes`);
+  assert.equal(r0.status, 401);
+  assert.ok(!(await r0.text()).includes('secret_demo_tok'), '401 must never leak ADMIN_TOKEN');
   const r1 = await fetch(`http://127.0.0.1:${port}/api/probes/topology`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer testtok' },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer secret_demo_tok' },
     body: JSON.stringify({ nodes: [{ id: 'a', name: 'A' }], edges: [] })
   });
   assert.equal(r1.status, 200);
+  const rAdd = await fetch(`http://127.0.0.1:${port}/api/probes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer secret_demo_tok' },
+    body: JSON.stringify({ key: 'p1', host: '203.0.113.55', port: 54321, name: 'Test' })
+  });
+  assert.equal(rAdd.status, 200);
+  const metaTxt = await (await fetch(`http://127.0.0.1:${port}/api/probes/meta`)).text();
+  assert.ok(!metaTxt.includes('203.0.113.55') && !metaTxt.includes('54321'), '/api/probes/meta must not leak host or port');
   const r2 = await fetch(`http://127.0.0.1:${port}/api/probes`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer testtok' },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer secret_demo_tok' },
     body: '{invalid json'
   });
   assert.equal(r2.status, 400);
+  const rBadUri = await fetch(`http://127.0.0.1:${port}/api/probes/%E0%A4%A`, {
+    method: 'DELETE',
+    headers: { 'Authorization': 'Bearer secret_demo_tok' }
+  });
+  assert.equal(rBadUri.status, 400);
   const r3 = await fetch(`http://127.0.0.1:${port}/api/v3/data?contexts=portcheck.status&after=-300`);
   assert.equal(r3.status, 200);
-  console.log('[OK] demo/preview_server.js topology POST & malformed JSON test passed');
+  console.log('[OK] demo/preview_server.js topology POST, meta scrubbing & bad URI tests passed');
 } finally {
   srv.kill();
 }

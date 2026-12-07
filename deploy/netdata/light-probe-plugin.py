@@ -21,12 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 UPDATE_EVERY = max(1, int(sys.argv[1])) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
 PORTCHECK_CONF = os.environ.get("PORTCHECK_CONF", "/etc/netdata/go.d/portcheck.conf")
 PING_CONF = os.environ.get("PING_CONF", "/etc/netdata/go.d/ping.conf")
-BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE_IPS", "0") == "1"
+BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE_IPS", "1") != "0"
 DNS_TTL = 60.0
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 running, reload_flag = True, False
 _stdout_lock = threading.Lock()
+_inflight_lock = threading.Lock()
 _perm_warned = False
 
 def _stop(_sig, _frame):
@@ -45,6 +47,9 @@ if hasattr(signal, "SIGHUP"):
 def sanitize_id(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_")
 
+def sanitize_job_name(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", s).strip("_")
+
 def parse_duration_sec(val: str, default: float) -> float:
     s = str(val or "").strip().lower()
     if s.endswith("ms"):
@@ -58,49 +63,60 @@ def parse_duration_sec(val: str, default: float) -> float:
 def parse_simple_yaml_jobs(path: str):
     if not os.path.exists(path):
         return []
-    jobs, cur, in_hosts_list = [], None, False
+    jobs, cur, list_key = [], None, None
+    item_indent = None
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         for raw in f:
             line = raw.split("#", 1)[0].rstrip()
             if not line.strip():
                 continue
+            indent = len(line) - len(line.lstrip())
             stripped = line.lstrip()
-            if stripped.startswith("- name:"):
-                if cur:
+            if re.match(r"^jobs\s*:", stripped):
+                list_key = None
+                continue
+            if stripped.startswith("- "):
+                if list_key and item_indent is not None and indent > item_indent:
+                    val = stripped[2:].strip().strip("'\"")
+                    if list_key == "hosts" and val:
+                        cur["hosts"].append(val)
+                    elif list_key == "ports" and val.isdigit():
+                        cur["ports"].append(int(val))
+                    continue
+                if cur and cur.get("name"):
                     jobs.append(cur)
-                cur = {"name": stripped.split(":", 1)[1].strip().strip("'\""), "hosts": [], "ports": [], "timeout": 2.0, "packets": 1, "interval": 0.1, "update_every": UPDATE_EVERY}
-                in_hosts_list = False
+                cur = {"name": "", "hosts": [], "ports": [], "timeout": 2.0, "packets": 1, "interval": 0.1, "update_every": UPDATE_EVERY}
+                item_indent, list_key = indent, None
+                stripped = stripped[2:].lstrip()
+            if cur is None or ":" not in stripped:
                 continue
-            if cur is None:
-                continue
-            if in_hosts_list and stripped.startswith("- "):
-                h = stripped[2:].strip().strip("'\"")
-                if h:
-                    cur["hosts"].append(h)
-                continue
-            in_hosts_list = False
-            if ":" in stripped:
-                k, v = (x.strip() for x in stripped.split(":", 1))
-                if k == "host":
-                    cur["host"] = v.strip("'\"")
-                elif k == "hosts":
-                    if v.startswith("["):
-                        cur["hosts"] = [x.strip().strip("'\"") for x in v.strip("[]").split(",") if x.strip()]
-                    else:
-                        in_hosts_list = True
-                elif k == "ports":
+            list_key = None
+            k, v = (x.strip() for x in stripped.split(":", 1))
+            if k == "name":
+                cur["name"] = sanitize_job_name(v.strip("'\""))
+            elif k == "host":
+                cur["host"] = v.strip("'\"")
+            elif k == "hosts":
+                if v.startswith("["):
+                    cur["hosts"] = [x.strip().strip("'\"") for x in v.strip("[]").split(",") if x.strip()]
+                else:
+                    list_key = "hosts"
+            elif k == "ports":
+                if v.startswith("["):
                     cur["ports"] = [int(x.strip()) for x in v.strip("[]").split(",") if x.strip().isdigit()]
-                elif k == "timeout":
-                    cur["timeout"] = max(0.3, min(5.0, parse_duration_sec(v, 2.0)))
-                elif k == "packets":
-                    try: cur["packets"] = max(1, min(10, int(v)))
-                    except Exception: pass
-                elif k == "interval":
-                    cur["interval"] = min(1.0, parse_duration_sec(v, 0.1))
-                elif k == "update_every":
-                    try: cur["update_every"] = max(1, int(v))
-                    except Exception: pass
-    if cur:
+                else:
+                    list_key = "ports"
+            elif k == "timeout":
+                cur["timeout"] = max(0.3, min(5.0, parse_duration_sec(v, 2.0)))
+            elif k == "packets":
+                try: cur["packets"] = max(1, min(10, int(v)))
+                except Exception: pass
+            elif k == "interval":
+                cur["interval"] = min(1.0, parse_duration_sec(v, 0.1))
+            elif k == "update_every":
+                try: cur["update_every"] = max(1, int(v))
+                except Exception: pass
+    if cur and cur.get("name"):
         jobs.append(cur)
     return jobs
 
@@ -112,9 +128,20 @@ def _is_blocked_ip(addr: str) -> bool:
         return False
     try:
         ip = ipaddress.ip_address(addr)
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        return bool(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved or (ip.version == 4 and ip in CGNAT_NET))
+        for attr in ("ipv4_mapped", "sixtofour"):
+            sub = getattr(ip, attr, None)
+            if sub is not None and _is_blocked_ip(str(sub)):
+                return True
+        teredo = getattr(ip, "teredo", None)
+        if isinstance(teredo, tuple) and any(sub is not None and _is_blocked_ip(str(sub)) for sub in teredo):
+            return True
+        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            return True
+        if ip.version == 4 and ip in CGNAT_NET:
+            return True
+        if ip.version == 6 and any(ip in net for net in NAT64_NETS):
+            return True
+        return False
     except ValueError:
         return True
 
@@ -214,39 +241,46 @@ def _write_lines(lines):
         return False
 
 def emit_charts(pc_jobs, ping_jobs, emitted):
-    out = []
+    out, active = [], set()
     for j in pc_jobs:
         name, ue = j["name"], j["update_every"]
         for port in j["ports"]:
             cid = f"portcheck_{name}.port_{port}_status"
-            if cid in emitted:
-                continue
-            emitted.add(cid)
-            out += [
-                f"CHART {cid} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}",
-                "DIMENSION success success absolute 1 1",
-                "DIMENSION failed failed absolute 1 1",
-                "DIMENSION timeout timeout absolute 1 1",
-                f"CHART portcheck_{name}.port_{port}_connection_latency '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}",
-                "DIMENSION time time absolute 1 1000",
-            ]
+            cid_lat = f"portcheck_{name}.port_{port}_connection_latency"
+            active.update((cid, cid_lat))
+            if cid not in emitted:
+                emitted[cid] = (f"CHART {cid} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}")
+                emitted[cid_lat] = (f"CHART {cid_lat} '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}")
+                out += [
+                    emitted[cid],
+                    "DIMENSION success success absolute 1 1",
+                    "DIMENSION failed failed absolute 1 1",
+                    "DIMENSION timeout timeout absolute 1 1",
+                    emitted[cid_lat],
+                    "DIMENSION time time absolute 1 1000",
+                ]
     for j in ping_jobs:
         name, ue = j["name"], j["update_every"]
         for host in j["hosts"]:
             hid = sanitize_id(host)
             cid = f"ping_{name}.host_packets_{hid}"
-            if cid in emitted:
-                continue
-            emitted.add(cid)
-            out += [
-                f"CHART {cid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}",
-                "DIMENSION received received absolute 1 1",
-                "DIMENSION sent sent absolute 1 1",
-                f"CHART ping_{name}.host_rtt_{hid} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}",
-                "DIMENSION min min absolute 1 1000",
-                "DIMENSION max max absolute 1 1000",
-                "DIMENSION avg avg absolute 1 1000",
-            ]
+            cid_rtt = f"ping_{name}.host_rtt_{hid}"
+            active.update((cid, cid_rtt))
+            if cid not in emitted:
+                emitted[cid] = (f"CHART {cid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}")
+                emitted[cid_rtt] = (f"CHART {cid_rtt} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}")
+                out += [
+                    emitted[cid],
+                    "DIMENSION received received absolute 1 1",
+                    "DIMENSION sent sent absolute 1 1",
+                    emitted[cid_rtt],
+                    "DIMENSION min min absolute 1 1000",
+                    "DIMENSION max max absolute 1 1000",
+                    "DIMENSION avg avg absolute 1 1000",
+                ]
+    for old_cid in list(emitted.keys()):
+        if old_cid not in active:
+            out.append(emitted.pop(old_cid) + " '' '' 'obsolete'")
     return _write_lines(out)
 
 def _run_pc(name, port, host, timeout, inflight, key):
@@ -263,11 +297,13 @@ def _run_pc(name, port, host, timeout, inflight, key):
             lines += [f"BEGIN portcheck_{name}.port_{port}_connection_latency", f"SET time = {int(round(dt_ms * 1000))}", "END"]
         _write_lines(lines)
     finally:
-        inflight.discard(key)
+        with _inflight_lock:
+            inflight.discard(key)
 
 def _run_ping(name, host, hid, cnt, timeout, interval, seq, inflight, key):
     try:
-        sent, rcv, rtts = icmp_probe(host, cnt, timeout, interval, seq)
+        per_pkt_to = min(timeout, max(0.4, 3.0 / max(1, cnt)))
+        sent, rcv, rtts = icmp_probe(host, cnt, per_pkt_to, interval, seq)
         lines = [f"BEGIN ping_{name}.host_packets_{hid}", f"SET received = {rcv}", f"SET sent = {sent}", "END"]
         if rtts:
             lines += [
@@ -279,14 +315,16 @@ def _run_ping(name, host, hid, cnt, timeout, interval, seq, inflight, key):
             ]
         _write_lines(lines)
     finally:
-        inflight.discard(key)
+        with _inflight_lock:
+            inflight.discard(key)
 
 def main():
     global reload_flag
-    emitted, inflight = set(), set()
+    emitted, inflight = {}, set()
     pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
     emit_charts(pc_jobs, ping_jobs, emitted)
-    pool = ThreadPoolExecutor(max_workers=8)
+    tcp_pool = ThreadPoolExecutor(max_workers=6)
+    icmp_pool = ThreadPoolExecutor(max_workers=6)
     seq, now = 1, time.monotonic()
     for j in pc_jobs + ping_jobs:
         j["next_run"] = now
@@ -312,20 +350,25 @@ def main():
                 j["next_run"] = now + j["update_every"]
                 for port in j["ports"]:
                     k = ("pc", j["name"], port)
-                    if k not in inflight:
+                    with _inflight_lock:
+                        if k in inflight:
+                            continue
                         inflight.add(k)
-                        pool.submit(_run_pc, j["name"], port, j.get("host", ""), j["timeout"], inflight, k)
+                    tcp_pool.submit(_run_pc, j["name"], port, j.get("host", ""), j["timeout"], inflight, k)
         for j in ping_jobs:
             if j["next_run"] <= now + 0.05:
                 j["next_run"] = now + j["update_every"]
                 for host in j["hosts"]:
                     hid, k = sanitize_id(host), ("ping", j["name"], host)
-                    if k not in inflight:
+                    with _inflight_lock:
+                        if k in inflight:
+                            continue
                         inflight.add(k)
-                        cnt = j.get("packets", 1)
-                        pool.submit(_run_ping, j["name"], host, hid, cnt, j["timeout"], j.get("interval", 0.1), seq, inflight, k)
-                        seq = (seq + cnt) & 0x7FFF
-    pool.shutdown(wait=False)
+                    cnt = j.get("packets", 1)
+                    icmp_pool.submit(_run_ping, j["name"], host, hid, cnt, j["timeout"], j.get("interval", 0.1), seq, inflight, k)
+                    seq = (seq + cnt) & 0x7FFF
+    tcp_pool.shutdown(wait=False)
+    icmp_pool.shutdown(wait=False)
 
 if __name__ == "__main__":
     main()

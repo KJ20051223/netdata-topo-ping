@@ -23,16 +23,15 @@ mkdir -p "${APP_DIR}" "${DATA_DIR}"
 cp "${SCRIPT_DIR}/probe_api.py" "${APP_DIR}/probe_api.py"
 chmod 755 "${APP_DIR}/probe_api.py"
 
-if [[ ! -f "${DATA_DIR}/agents.json" ]]; then
-  cp "${SCRIPT_DIR}/agents.example.json" "${DATA_DIR}/agents.json"
-fi
-
-if [[ ! -f "${DATA_DIR}/probes.json" ]]; then
-  echo "[]" > "${DATA_DIR}/probes.json"
-fi
-chmod 600 "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json"
-
-cat > "${APP_DIR}/env" <<EOF
+(
+  umask 077
+  if [[ ! -f "${DATA_DIR}/agents.json" ]]; then
+    install -m 600 "${SCRIPT_DIR}/agents.example.json" "${DATA_DIR}/agents.json"
+  fi
+  if [[ ! -f "${DATA_DIR}/probes.json" ]]; then
+    printf '[]\n' > "${DATA_DIR}/probes.json"
+  fi
+  cat > "${APP_DIR}/env" <<EOF
 ADMIN_TOKEN="${TOKEN}"
 TOPO_DATA_DIR="${DATA_DIR}"
 LISTEN_HOST="127.0.0.1"
@@ -40,7 +39,8 @@ LISTEN_PORT="${PORT}"
 NETDATA_URL="${NETDATA_URL:-http://127.0.0.1:19999}"
 SSH_TIMEOUT="60"
 EOF
-chmod 600 "${APP_DIR}/env"
+)
+chmod 600 "${APP_DIR}/env" "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json"
 
 cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
 [Unit]
@@ -49,7 +49,10 @@ After=network.target
 
 [Service]
 Type=simple
-# Recommended for least privilege: create a dedicated user and uncomment User=
+# Recommended for least privilege:
+#   1) useradd -r -s /usr/sbin/nologin netdata-topo && chown -R netdata-topo:netdata "${DATA_DIR}"
+#   2) Grant narrow sudoers/group permission for /etc/netdata/go.d & reloading Netdata plugin
+#   3) Uncomment User=netdata-topo below
 # User=netdata-topo
 Environment=MALLOC_ARENA_MAX=1
 EnvironmentFile=${APP_DIR}/env

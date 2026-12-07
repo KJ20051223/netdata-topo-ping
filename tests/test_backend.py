@@ -60,6 +60,54 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         self.assertLess(m2.index("- name: u1"), m2.index("update_every: 5"))
         self.assertIn("\n- name: u1\n", m2)
 
+    def test_ssrf_blocks_6to4_teredo_nat64(self):
+        for bad in ("64:ff9b::127.0.0.1", "2002:7f00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"):
+            self.assertTrue(probe_api.is_forbidden_ip(ipaddress.ip_address(bad)), f"Should block {bad}")
+
+    def test_v1_top_level_labels_fallback_scrubbed(self):
+        v1_like = {
+            "labels": ["time", "portcheck_edge1.port_54321_connection_latency", "ping_edge1.host_rtt_2001:db8::9"],
+            "dimension_names": ["portcheck_edge1.port_54321_status"],
+            "data": [[1700000001, 12.3, 4.5]],
+        }
+        cleaned = probe_api.scrub_netdata_payload(v1_like)
+        dumped = json.dumps(cleaned)
+        self.assertNotIn("54321", dumped)
+        self.assertNotIn("2001:db8::9", dumped)
+        self.assertEqual(cleaned["data"], [[1700000001, 12.3, 4.5]])
+
+    def test_topology_keeps_benign_versions_and_scrubs_node_name_ip(self):
+        topo = {
+            "nodes": [
+                {"id": "n1", "name": "HK Relay", "subtitle": "1.5Gbps v2.0"},
+                {"id": "n2", "name": "198.51.100.9", "subtitle": "exit.example.com"},
+            ],
+            "edges": [],
+        }
+        clean = probe_api.sanitize_public_topology(topo)
+        self.assertEqual(clean["nodes"][0]["subtitle"], "1.5Gbps v2.0")
+        self.assertEqual(clean["nodes"][1]["name"], "已脱敏节点")
+        self.assertEqual(clean["nodes"][1]["subtitle"], "")
+
+    def test_light_probe_plugin_parser_and_default_private_block(self):
+        import importlib.util, tempfile
+        spec = importlib.util.spec_from_file_location("light_probe_plugin", ROOT / "deploy" / "netdata" / "light-probe-plugin.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertTrue(mod.BLOCK_PRIVATE)
+        self.assertTrue(mod._is_blocked_ip("169.254.169.254"))
+        self.assertTrue(mod._is_blocked_ip("::ffff:100.64.0.1"))
+        with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False, encoding="utf-8") as tf:
+            tf.write("jobs:\n  - host: 1.1.1.1\n    name: 'hk-1; bad'\n    ports:\n      - 443\n      - 8443\n")
+            tpath = tf.name
+        try:
+            jobs = mod.parse_simple_yaml_jobs(tpath)
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["name"], "hk-1_bad")
+            self.assertEqual(jobs[0]["ports"], [443, 8443])
+        finally:
+            Path(tpath).unlink(missing_ok=True)
+
     def test_ssh_cmd_has_double_dash_separator(self):
         cmd = probe_api.ssh_cmd({"ssh": "user@198.51.100.1", "ssh_port": 2222})
         self.assertEqual(cmd[-2:], ["--", "user@198.51.100.1"])

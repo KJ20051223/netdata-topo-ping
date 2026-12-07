@@ -144,12 +144,13 @@ http.createServer((req, res) => {
   }
   if (url.pathname === '/api/probes/meta') {
     res.writeHead(200, {'Content-Type':'application/json'});
-    return res.end(JSON.stringify({ok:true, agents:AGENTS, probes:activeProbes.map(p => ({...p, ipMask:'已脱敏'})), topology:demoTopology}));
+    const metaProbes = activeProbes.map(p => ({key:p.key, agent:p.agent, mode:p.mode, name:p.name, role:p.role, flag:p.flag, ipMask:'已脱敏'}));
+    return res.end(JSON.stringify({ok:true, agents:AGENTS, probes:metaProbes, topology:demoTopology}));
   }
   if (url.pathname === '/api/probes' || url.pathname.startsWith('/api/probes/')) {
     if (req.headers.authorization !== 'Bearer ' + ADMIN_TOKEN) {
       res.writeHead(401, {'Content-Type':'application/json'});
-      return res.end(JSON.stringify({ok:false, error:'Unauthorized (demo token: ' + ADMIN_TOKEN + ')'}));
+      return res.end(JSON.stringify({ok:false, error:'Unauthorized'}));
     }
     if (req.method === 'GET') return res.writeHead(200, {'Content-Type':'application/json'}), res.end(JSON.stringify({ok:true, agents:AGENTS, probes:activeProbes}));
     if (req.method === 'POST') {
@@ -189,7 +190,9 @@ http.createServer((req, res) => {
         res.writeHead(200, {'Content-Type':'application/json'});
         return res.end(JSON.stringify({ok:true, reset:true}));
       }
-      const delKey = decodeURIComponent(url.pathname.slice('/api/probes/'.length));
+      let delKey;
+      try { delKey = decodeURIComponent(url.pathname.slice('/api/probes/'.length)); }
+      catch { res.writeHead(400, {'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:false, error:'Invalid key encoding'})); }
       activeProbes = activeProbes.filter(x => x.key !== delKey);
       res.writeHead(200, {'Content-Type':'application/json'});
       return res.end(JSON.stringify({ok:true, deleted:delKey}));
