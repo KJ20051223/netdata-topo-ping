@@ -901,9 +901,9 @@
     <svg class="topo-svg" id="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="topo-legend" aria-hidden="true">
       <span><i class="legend-dash"></i>入口流量</span>
-      <span data-state="good"><span class="dot"></span>正常 (&lt;60ms)</span>
-      <span data-state="warn"><span class="dot"></span>告警 (≥60ms / 1%失败)</span>
-      <span data-state="bad"><span class="dot"></span>异常 (≥120ms / 10%失败)</span>
+      <span data-state="good"><span class="dot"></span>正常 (基线内)</span>
+      <span data-state="warn"><span class="dot"></span>告警 (偏离基线 / ≥1%失败)</span>
+      <span data-state="bad"><span class="dot"></span>异常 (大幅飙升 / ≥10%失败)</span>
     </div>
     <div class="topo-controls" aria-label="画布缩放控制">
       <button type="button" id="zoom-out" title="缩小">−</button>
@@ -951,7 +951,7 @@
     <details>
       <summary>采样、60 秒均值与告警规则</summary>
       <p>每条链路每 5 秒尝试建立一次 TCP 连接，超过 2 秒计为超时。延迟大数字与连线标签取近 60 秒内成功探测的平均值。</p>
-      <p>TCP 失败率为失败次数（含超时）除以有效探测次数；ICMP 丢包率为未回包数除以发包数。建连耗时 ≥60 ms 或近 5 分钟失败率 ≥1% 告警；≥120 ms 或 ≥10% 标为异常。</p>
+      <p>TCP 失败率为失败次数（含超时）除以有效探测次数；ICMP 丢包率为未回包数除以发包数。每条链路自动按近 6 小时 P20 物理底噪与正常抖动（IQR）动态计算基线（新链路 15 秒内先以 5 分钟采样自学习），偏离基线或近 5 分钟失败率 ≥1% 告警，大幅飙升 / ≥1000 ms 或失败率 ≥10% 标为异常；亦可在连线编辑中为单条链路手动指定阈值。</p>
     </details>
   </footer>
 </main>
@@ -1060,6 +1060,7 @@
     360: {label:'6 小时', points:120}
   };
   const THRESHOLDS = {rtt:{warn:60, bad:120}, failure:{warn:1, bad:10}};
+  const BASELINE_STORAGE_KEY = 'nd_topo_baselines_v1', BASELINE_TTL_MS = 24 * 3600 * 1000, BASELINE_REFRESH_MS = 5 * 60 * 1000, HARD_BAD_RTT_MS = 1000;
   const PROBE_LABELS = {success:'成功', timeout:'超时', failed:'失败'};
   const STATE_LABELS = {good:'正常', warn:'告警', bad:'异常', unknown:'未知', loading:'读取中'};
   const ROLE_LABELS = {user:'用户', entry:'入口', relay:'中转', exit:'落地'};
@@ -1842,16 +1843,17 @@
     };
   }
 
-  async function query(seconds, signal) {
+  async function query(seconds, signal, customPoints = null) {
     const deadline = new AbortController();
     const abort = () => deadline.abort();
     signal.addEventListener('abort', abort, {once:true});
     if (signal.aborted) abort();
     const limit = setTimeout(abort, TIMEOUT);
     try {
+      const pts = customPoints ?? (seconds <= RECENT_SECONDS ? seconds : Math.max(60, Math.round(seconds / HISTORY_STEP_S)));
       const params = new URLSearchParams({
         contexts:'portcheck.status|portcheck.latency|ping.host_packets',
-        after:String(-seconds), points:String(seconds <= RECENT_SECONDS ? seconds : Math.max(60, Math.round(seconds / HISTORY_STEP_S))),
+        after:String(-seconds), points:String(pts),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
       const response = await fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'});
@@ -1860,7 +1862,7 @@
       if (parsed.icmpOnlyKeys?.length) {
         try {
           const rp = new URLSearchParams({
-            contexts:'ping.host_rtt', after:String(-seconds), points:String(seconds <= RECENT_SECONDS ? seconds : Math.max(60, Math.round(seconds / HISTORY_STEP_S))),
+            contexts:'ping.host_rtt', after:String(-seconds), points:String(pts),
             group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
           });
           const rRes = await fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'});
@@ -1941,9 +1943,70 @@
     histories.set(selected, {start, end, series, totals, raw, stepMs: snapshot.stepMs ?? histories.get(selected)?.stepMs ?? null});
   }
 
-  function metricLevel(key, value) {
+  function loadBaselineCache() {
+    try {
+      const obj = JSON.parse(localStorage.getItem(BASELINE_STORAGE_KEY) || '{}');
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch { return {}; }
+  }
+  const baselineCache = loadBaselineCache(), liveBaseline = new Map();
+  let baselineRequest = null, nextBaseline = 0;
+
+  function calcP20AndIqr(vals) {
+    const s = vals.filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+    if (!s.length) return null;
+    const pct = q => s[Math.min(s.length - 1, Math.max(0, Math.floor((s.length - 1) * q)))];
+    return {b: pct(0.20), iqr: Math.max(0, pct(0.75) - pct(0.25)), n: s.length};
+  }
+  function ingestBaselineSnapshot(snapshot, src = '6h') {
+    if (!snapshot?.series) return;
+    let dirty = false, now = Date.now();
+    for (const [key, samples] of Object.entries(snapshot.series)) {
+      if (!Array.isArray(samples) || !samples.length) continue;
+      const probes = samples.filter(p => p.status !== null);
+      const failPct = probes.length ? 100 * probes.filter(p => p.status !== 'success').length / probes.length : 0;
+      const stat = calcP20AndIqr(samples.filter(p => p.status === 'success').map(p => p.value));
+      if (!stat || stat.n < 6) continue;
+      liveBaseline.set(key, {...stat, ts: now, src, healthy: failPct < 5});
+      if (src === '6h' && failPct < 1 && stat.n >= 12) {
+        baselineCache[key] = {b: stat.b, iqr: stat.iqr, n: stat.n, ts: now};
+        dirty = true;
+      }
+    }
+    if (dirty) try { localStorage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(baselineCache)); } catch {}
+  }
+  function getEdgeThresholds(key, currentRtt = null) {
+    const edge = config.edges.find(e => e.probeKey === key) || autoEdges.find(e => e.probeKey === key);
+    const mw = Number(edge?.warnMs), mb = Number(edge?.badMs);
+    if ((Number.isFinite(mw) && mw > 0) || (Number.isFinite(mb) && mb > 0)) {
+      const warn = Number.isFinite(mw) && mw > 0 ? mw : Math.max(1, mb * 0.6);
+      const bad = Number.isFinite(mb) && mb > 0 ? Math.max(warn + 1, mb) : Math.max(warn * 1.8, warn + 5);
+      return {warn, bad, base: null, iqr: null, mode: 'manual'};
+    }
+    const now = Date.now();
+    const cached = baselineCache[key] && (now - baselineCache[key].ts < BASELINE_TTL_MS) ? baselineCache[key] : null;
+    const lb = liveBaseline.get(key);
+    let pick = null, mode = 'default';
+    if (lb && lb.src === '6h' && lb.n >= 6) { pick = lb.healthy || !cached ? lb : cached; mode = lb.healthy || !cached ? '6h' : 'cache'; }
+    else if (cached) { pick = cached; mode = 'cache'; }
+    else {
+      const liveVals = (latestSnapshot?.series?.[key] || []).filter(p => p.status === 'success').map(p => p.value);
+      const s5 = liveVals.length >= 3 ? calcP20AndIqr(liveVals) : null;
+      if (s5) { pick = s5; mode = '5m'; }
+      else if (Number.isFinite(currentRtt) && currentRtt > 0) { pick = {b: currentRtt, iqr: 0}; mode = 'init'; }
+    }
+    if (!pick) return {warn: THRESHOLDS.rtt.warn, bad: THRESHOLDS.rtt.bad, base: null, iqr: null, mode: 'default'};
+    const b = pick.b, iqr = pick.iqr || 0;
+    const dWarn = Math.min(80, Math.max(4, 0.35 * b + 1.5, 3.0 * iqr));
+    const dBad = Math.min(160, Math.max(8, 0.75 * b + 3.0, 6.0 * iqr));
+    const bad = Math.min(HARD_BAD_RTT_MS, b + dBad);
+    const warn = Math.min(bad - 1, b + dWarn);
+    return {warn, bad, base: b, iqr, mode};
+  }
+  function metricLevel(key, value, custom) {
     if (!Number.isFinite(value)) return '';
-    const {warn, bad} = THRESHOLDS[key];
+    if (key === 'rtt' && value >= HARD_BAD_RTT_MS) return 'bad';
+    const {warn, bad} = custom || THRESHOLDS[key];
     return value >= bad ? 'bad' : value >= warn ? 'warn' : '';
   }
 
@@ -1956,7 +2019,8 @@
       if (rec.stale) stale = true;
       current[m] = rec.stale ? null : (rec.value ?? null);
     }
-    const rttState = metricLevel('rtt', current.rtt);
+    const thresholds = getEdgeThresholds(key, current.rtt);
+    const rttState = metricLevel('rtt', current.rtt, thresholds);
     const failState = metricLevel('failure', current.failure);
     const state = !attempted ? 'loading'
       : rttState === 'bad' || failState === 'bad' ? 'bad'
@@ -1965,7 +2029,7 @@
     const history = histories.get(range);
     const totals = history?.totals[key] || {probes:0, failures:0, sent:0, lost:0};
     return {
-      state, rttState, failState, stale,
+      state, rttState, failState, stale, thresholds,
       rtt: entry.rtt?.value ?? null,
       probe: entry.probe?.value ?? null,
       recentFailure: entry.failure?.value ?? null,
@@ -2910,13 +2974,19 @@
     const failDesc = st.totals.probes ? `失败 ${st.totals.failures} / ${st.totals.probes} 次` : unavailable;
     const lossDesc = st.totals.sent ? `未回 ${Math.round(st.totals.lost)} / ${Math.round(st.totals.sent)} 包` : unavailable;
     const probeText = PROBE_LABELS[st.probe] || '—';
+    const th = st.thresholds || {warn: THRESHOLDS.rtt.warn, bad: THRESHOLDS.rtt.bad, base: null, mode: 'default'};
+    const thNote = th.mode === 'manual'
+      ? `手动阈值 · <span style="white-space:nowrap">告警 ≥${num(th.warn, 0)}</span> · <span style="white-space:nowrap">异常 ≥${num(th.bad, 0)}ms</span>`
+      : th.base !== null
+        ? `${th.mode === 'init' ? '学习中 · ' : th.mode === '5m' ? '5m基线 ' : '基线 '}${num(th.base, 1)}ms · <span style="white-space:nowrap">告警 ≥${num(th.warn, 1)}</span> · <span style="white-space:nowrap">异常 ≥${num(th.bad, 1)}</span>`
+        : '近 60 秒成功建连平均';
     body.innerHTML = `${probeTabs}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span class="badge" data-state="${st.state}"><span class="dot"></span>当前状态：${STATE_LABELS[st.state] || '未知'}</span>
         <span class="meta-line">${st.stale ? '旧数据（等待重连）' : `实时采样 · ${latestSnapshot?.stepMs ? Math.round(latestSnapshot.stepMs / 1000) : 1} 秒粒度`}</span>
       </div>
       <dl class="kpi-grid">
-        <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>近 60 秒成功建连平均</small></div>
+        <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>${thNote}</small></div>
         <div class="kpi-box"><dt>最近探测结果</dt><dd data-state="${st.probe === 'timeout' || st.probe === 'failed' ? 'warn' : 'good'}" style="color:var(--tone,var(--fg))">${probeText}</dd><small>近 5 分钟失败率 ${Number.isFinite(st.recentFailure) ? num(st.recentFailure, 2) + '%' : '—'}</small></div>
         <div class="kpi-box"><dt>TCP 连接失败率 (${RANGES[range].label})</dt><dd>${failPct}</dd><small>${failDesc}</small></div>
         <div class="kpi-box"><dt>ICMP 丢包率 (${RANGES[range].label})</dt><dd>${lossPct}</dd><small>${lossDesc}</small></div>
@@ -3392,6 +3462,10 @@
             <div class="field"><label>对应 Netdata 探测键${isStatic ? '（展示连线留空）' : ''}</label><input name="probeKey" value="${esc(e.probeKey || '')}"${isStatic ? ' readonly placeholder="无探测数据"' : ' readonly'} style="opacity:.72"></div>
             <div class="field"><label>IP 掩码 / 备注</label><input name="ipMask" value="${esc(e.ipMask || '')}" placeholder="如 198.51.*.*"></div>
           </div>
+          ${!isStatic ? `<div class="ed-row">
+            <div class="field"><label>告警阈值 ms（留空自动基线）</label><input name="warnMs" type="number" min="1" max="5000" step="1" value="${Number.isFinite(Number(e.warnMs)) && Number(e.warnMs) > 0 ? esc(e.warnMs) : ''}" placeholder="自动"></div>
+            <div class="field"><label>异常阈值 ms（留空自动基线）</label><input name="badMs" type="number" min="1" max="5000" step="1" value="${Number.isFinite(Number(e.badMs)) && Number(e.badMs) > 0 ? esc(e.badMs) : ''}" placeholder="自动"></div>
+          </div>` : ''}
           ${trafficState.live.size ? `<div class="field"><label>绑定隧道实时流量（可选，用户虚线不显示）</label><select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)} (${esc(formatRate(t.totalKbps))})</option>`).join('')}</select></div>` : ''}
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
@@ -3570,8 +3644,15 @@
       const id = editingItem.data.id || ('e-' + Date.now().toString(36));
       promoteAutoEdge(id); promoteAutoNode(from); promoteAutoNode(to);
       const trafficKey = String(fd.get('trafficKey') || '').trim();
+      const warnMs = Number(fd.get('warnMs')), badMs = Number(fd.get('badMs'));
       const prevEdge = config.edges.find(e => e.id === id);
-      const payload = {id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(), ...(trafficKey ? {trafficKey} : {}), ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {})};
+      const payload = {
+        id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(),
+        ...(trafficKey ? {trafficKey} : {}),
+        ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {}),
+        ...(Number.isFinite(warnMs) && warnMs > 0 ? {warnMs} : {}),
+        ...(Number.isFinite(badMs) && badMs > 0 ? {badMs} : {})
+      };
       const idx = config.edges.findIndex(e => e.id === id);
       if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);
       saveConfig(); editingItem = null;
@@ -3721,6 +3802,7 @@
       if (result.end !== null && latestSnapshot && latestSnapshot.end !== null && latestSnapshot.start <= result.end + Math.max(result.stepMs || 5000, latestSnapshot.stepMs || 5000, 5000)) {
         recordHistory(selected, latestSnapshot);
       }
+      if (selected === 360) { ingestBaselineSnapshot(result, '6h'); nextBaseline = Date.now() + BASELINE_REFRESH_MS; }
       historyPhase = 'ready'; nextHistory = Infinity;
     } catch {
       if (ctrl.signal.aborted || selected !== range) return;
@@ -3730,12 +3812,30 @@
     }
   }
 
+  async function updateBaseline(force = false) {
+    if (standalone || demoMode || document.hidden || !navigator.onLine || baselineRequest || (!force && Date.now() < nextBaseline)) return;
+    const ctrl = new AbortController();
+    baselineRequest = ctrl;
+    try {
+      const res = await query(21600, ctrl.signal, 120);
+      if (ctrl.signal.aborted) return;
+      ingestBaselineSnapshot(res, '6h');
+      nextBaseline = Date.now() + BASELINE_REFRESH_MS;
+      renderAll(false, false);
+      if (activeSelection?.type === 'edge' && detailChartState.hover === null) renderDetailDrawer();
+    } catch {
+      if (!ctrl.signal.aborted) nextBaseline = Date.now() + 30000;
+    } finally {
+      if (baselineRequest === ctrl) baselineRequest = null;
+    }
+  }
+
   async function update() {
     clearTimeout(timer);
     if (standalone || demoMode || document.hidden || !navigator.onLine) return;
     if (liveRequest) { restart = true; return; }
     const ctrl = new AbortController();
-    liveRequest = ctrl; updateButtons(); void updateHistory();
+    liveRequest = ctrl; updateButtons(); void updateHistory(); void updateBaseline();
     try {
       const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
       const [result] = await Promise.all([query(RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
