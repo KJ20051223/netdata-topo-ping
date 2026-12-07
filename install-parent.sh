@@ -3,12 +3,13 @@ set -euo pipefail
 
 # One-click Parent (Master) Installer for netdata-topo-ping (Debian / Ubuntu)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh \
-#     | sudo bash -s -- --domain ping.example.com
+#   curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh | sudo bash
 
 DOMAIN="_"
 HTTP_PORT="80"
 API_PORT="6367"
+ENABLE_SSL="0"
+NON_INTERACTIVE="0"
 REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main}"
 APP_DIR="/opt/netdata-topo-api"
 DATA_DIR="${APP_DIR}/data"
@@ -16,14 +17,38 @@ WEB_DIR="/var/www/netdata-topo-ping"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --domain) DOMAIN="${2:-_}"; shift 2 ;;
-    --port) HTTP_PORT="${2:-80}"; shift 2 ;;
+    --domain) DOMAIN="${2:-_}"; NON_INTERACTIVE="1"; shift 2 ;;
+    --port) HTTP_PORT="${2:-80}"; NON_INTERACTIVE="1"; shift 2 ;;
     --api-port) API_PORT="${2:-6367}"; shift 2 ;;
+    --ssl) ENABLE_SSL="1"; shift ;;
+    -y|--yes|--non-interactive) NON_INTERACTIVE="1"; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "Please run as root (sudo)." >&2; exit 1; }
+
+if [[ "${NON_INTERACTIVE}" == "0" && -r /dev/tty ]]; then
+  echo "======================================================"
+  echo "  Netdata Topo Ping - 主控一键安装向导"
+  echo "======================================================"
+  echo "  1) 纯 IP 直接访问（默认，直接回车）"
+  echo "  2) 绑定自定义域名（可选自动申请 HTTPS 证书）"
+  read -r -p "请选择访问方式 [1/2，默认 1]: " MODE_CHOICE </dev/tty || MODE_CHOICE="1"
+  if [[ "${MODE_CHOICE}" == "2" ]]; then
+    read -r -p "请输入已解析到本机的域名 (如 ping.example.com): " INPUT_DOM </dev/tty || INPUT_DOM=""
+    INPUT_DOM="$(echo "${INPUT_DOM}" | tr -d '[:space:]')"
+    if [[ -n "${INPUT_DOM}" ]]; then
+      DOMAIN="${INPUT_DOM}"
+      read -r -p "是否自动申请 Let's Encrypt HTTPS 证书？(走 CF 代理可填 n) [y/N]: " SSL_ANS </dev/tty || SSL_ANS="n"
+      [[ "${SSL_ANS,,}" == "y" || "${SSL_ANS,,}" == "yes" ]] && ENABLE_SSL="1"
+    fi
+  fi
+  if [[ "${ENABLE_SSL}" == "0" ]]; then
+    read -r -p "监听端口 [默认 80]: " INPUT_PORT </dev/tty || INPUT_PORT=""
+    [[ "${INPUT_PORT}" =~ ^[0-9]{1,5}$ ]] && HTTP_PORT="${INPUT_PORT}"
+  fi
+fi
 
 echo "[1/5] Installing base dependencies (python3, nginx, curl, netdata)..."
 export DEBIAN_FRONTEND=noninteractive
@@ -231,12 +256,30 @@ ln -sf /etc/nginx/sites-available/netdata-topo-ping.conf /etc/nginx/sites-enable
 [[ "${DOMAIN}" == "_" ]] && rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl enable --now nginx && systemctl reload nginx
 
+SCHEME="http"
+if [[ "${ENABLE_SSL}" == "1" && "${DOMAIN}" != "_" ]]; then
+  echo "[SSL] Installing certbot and requesting HTTPS certificate for ${DOMAIN}..."
+  if apt-get install -y -qq certbot python3-certbot-nginx >/dev/null 2>&1 \
+     && certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos --register-unsafely-without-email --redirect </dev/null; then
+    SCHEME="https"
+  else
+    echo "[WARN] Automatic SSL failed; site is still reachable via HTTP. Check DNS A record and run: certbot --nginx -d ${DOMAIN}" >&2
+  fi
+fi
+
+DISP_HOST="${DOMAIN}"
+if [[ "${DISP_HOST}" == "_" ]]; then
+  DISP_HOST="$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo '<YOUR_SERVER_IP>')"
+fi
+PORT_SUFFIX=""
+[[ ("${SCHEME}" == "http" && "${HTTP_PORT}" != "80") || ("${SCHEME}" == "https" && "${HTTP_PORT}" != "443") ]] && PORT_SUFFIX=":${HTTP_PORT}"
+
 cat <<EOF
 
 ======================================================
 [OK] netdata-topo-ping Parent installed successfully!
-Web URL     : http://${DOMAIN}:${HTTP_PORT}/  (configure HTTPS/TLS via certbot or Cloudflare)
+Web URL     : ${SCHEME}://${DISP_HOST}${PORT_SUFFIX}/
 Admin Token : run 'grep ADMIN_TOKEN ${APP_DIR}/env' on this server
-Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入机器" to add child nodes!
+Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入新机器" to add child nodes!
 ======================================================
 EOF

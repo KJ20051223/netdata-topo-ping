@@ -11,10 +11,9 @@
 一条命令装完精简 Netdata 底座（仅监听 `127.0.0.1`）、前端面板、脱敏与探针管理 API 及安全加固 Nginx：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh \
-  | sudo bash -s -- --domain ping.example.com
+curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/install-parent.sh | sudo bash
 ```
-- 如暂未绑定域名，直接去掉 `--domain ...` 即可按 IP:80 启动（公网建议配合 Certbot 或 Cloudflare 开启 HTTPS）。
+- 运行后自带交互向导：**直接回车默认纯 IP 访问**（自动输出 `http://公网IP/`），也可选 `2` 绑定自定义域名并一键申请 Let's Encrypt HTTPS 证书；支持非交互参数 `--domain <域名> --port <端口> --ssl`。
 - 查看自动生成的管理口令：`sudo grep ADMIN_TOKEN /opt/netdata-topo-api/env`
 
 ### 2. 子节点一键接入（免装 Netdata · 免 SSH · ~10 MiB 内存）
