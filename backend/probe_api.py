@@ -285,13 +285,13 @@ class Handler(BaseHTTPRequestHandler):
         elif contexts not in ALLOWED_PUBLIC_CONTEXTS:
             return self.send_json(403, {"ok": False, "error": "Forbidden context"})
         try:
-            after = max(-86400, min(-1, int((qs.get("after") or ["-60"])[0])))
+            after = int((qs.get("after") or ["-300"])[0])
+            points = int((qs.get("points") or ["300"])[0])
         except ValueError:
-            after = -60
-        try:
-            points = max(1, min(360, int((qs.get("points") or ["60"])[0])))
-        except ValueError:
-            points = 60
+            return self.send_json(400, {"ok": False, "error": "Invalid range"})
+        if after not in {-30, -60, -300, -1800, -3600, -21600} or points not in {3, 30, 60, 90, 120, 300, 360, 720, 4320}:
+            return self.send_json(403, {"ok": False, "error": "Range not allowed"})
+        points = min(points, 720)
         group_by = (qs.get("group_by") or ["instance,dimension"])[0]
         if group_by not in {"instance,dimension", "dimension,instance", "instance", "dimension"}:
             group_by = "instance,dimension"
@@ -429,4 +429,6 @@ if __name__ == "__main__":
         print("Sync done.")
         sys.exit(0)
     print(f"netdata-topo-api listening on http://{LISTEN_HOST}:{LISTEN_PORT}")
-    ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
+    class _Srv(ThreadingHTTPServer):
+        request_queue_size = 64
+    _Srv((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
