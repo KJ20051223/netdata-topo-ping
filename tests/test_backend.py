@@ -119,9 +119,61 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             mod._write_lines = orig_w
         self.assertTrue(any(l.endswith(" 1 'obsolete'") for l in captured), f"Unexpected obsolete line: {captured}")
 
-    def test_ssh_cmd_has_double_dash_separator(self):
-        cmd = probe_api.ssh_cmd({"ssh": "user@198.51.100.1", "ssh_port": 2222})
+        # Verify update_every change triggers CHART re-emit
+        emitted2, cap2 = {}, []
+        orig_w = mod._write_lines
+        mod._write_lines = lambda lines: (cap2.extend(lines), True)[1]
+        try:
+            mod.emit_charts([{"name": "t1", "ports": [443], "update_every": 1}], [], emitted2)
+            cap2.clear()
+            mod.emit_charts([{"name": "t1", "ports": [443], "update_every": 15}], [], emitted2)
+        finally:
+            mod._write_lines = orig_w
+        self.assertTrue(any(l.startswith("CHART portcheck_t1.port_443_status ") and l.endswith(" 15") for l in cap2))
+        # Verify BrokenPipeError stops plugin loop
+        mod.running = True
+        orig_stdout = sys.stdout
+        class _BrokenOut:
+            def write(self, _s): raise BrokenPipeError()
+            def flush(self): pass
+        sys.stdout = _BrokenOut()
+        try:
+            self.assertFalse(mod._write_lines(["TEST"]))
+            self.assertFalse(mod.running)
+        finally:
+            sys.stdout = orig_stdout
+            mod.running = True
+        # Verify stale DNS cache expires past DNS_STALE_MAX
+        mod._dns_cache["expired.invalid"] = (2, "1.1.1.1", mod.time.monotonic() - mod.DNS_STALE_MAX - 10)
+        self.assertEqual(mod.resolve_target("expired.invalid"), (None, None))
+        self.assertNotIn("expired.invalid", mod._dns_cache)
+
+    def test_ssh_cmd_has_double_dash_separator_and_identities_only(self):
+        cmd = probe_api.ssh_cmd({"ssh": "user@198.51.100.1", "ssh_port": 2222, "ssh_key": "/root/.ssh/id_ed25519"})
         self.assertEqual(cmd[-2:], ["--", "user@198.51.100.1"])
+        self.assertIn("IdentitiesOnly=yes", cmd)
+
+    def test_check_auth_rate_limits_repeated_failures(self):
+        orig_tok = probe_api.ADMIN_TOKEN
+        probe_api.ADMIN_TOKEN = "secret-test-token"
+        probe_api._AUTH_FAILS.clear()
+        codes = []
+        class _FakeHandler:
+            headers = {"X-Real-IP": "198.51.100.99", "Authorization": "Bearer wrong"}
+            client_address = ("127.0.0.1", 12345)
+            _client_ip = probe_api.Handler._client_ip
+            check_auth = probe_api.Handler.check_auth
+            def send_json(self, code, _obj, **_kw):
+                codes.append(code)
+        try:
+            h = _FakeHandler()
+            for _ in range(probe_api.AUTH_FAIL_LIMIT + 2):
+                self.assertFalse(h.check_auth())
+            self.assertEqual(codes[:probe_api.AUTH_FAIL_LIMIT], [401] * probe_api.AUTH_FAIL_LIMIT)
+            self.assertEqual(codes[probe_api.AUTH_FAIL_LIMIT:], [429, 429])
+        finally:
+            probe_api.ADMIN_TOKEN = orig_tok
+            probe_api._AUTH_FAILS.clear()
 
 
 if __name__ == "__main__":

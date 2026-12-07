@@ -38,6 +38,10 @@ END_MARK = "# --- NETDATA-TOPO-MANAGED-END ---"
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 LOCK = threading.Lock()
 SYNC_LOCK = threading.Lock()
+_AUTH_FAIL_LOCK = threading.Lock()
+_AUTH_FAILS = {}
+AUTH_FAIL_WINDOW = 60.0
+AUTH_FAIL_LIMIT = 10
 
 
 def load_json(path: Path, default):
@@ -222,7 +226,7 @@ def ssh_cmd(agent: dict) -> list:
     if agent.get("ssh_port"):
         cmd += ["-p", str(agent["ssh_port"])]
     if agent.get("ssh_key"):
-        cmd += ["-i", str(agent["ssh_key"])]
+        cmd += ["-o", "IdentitiesOnly=yes", "-i", str(agent["ssh_key"])]
     cmd += ["--", str(agent["ssh"])]
     return cmd
 
@@ -535,15 +539,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _client_ip(self) -> str:
+        xff = (self.headers.get("X-Real-IP") or "").strip()
+        return xff[:64] if xff else (self.client_address[0] if getattr(self, "client_address", None) else "unknown")
+
     def check_auth(self) -> bool:
         if not ADMIN_TOKEN:
             self.send_json(500, {"ok": False, "error": "ADMIN_TOKEN not configured"})
             return False
+        ip = self._client_ip()
+        now = time.monotonic()
+        with _AUTH_FAIL_LOCK:
+            ts_list = [t for t in _AUTH_FAILS.get(ip, []) if now - t < AUTH_FAIL_WINDOW]
+            if len(ts_list) >= AUTH_FAIL_LIMIT:
+                _AUTH_FAILS[ip] = ts_list
+                self.send_json(429, {"ok": False, "error": "Too many failed auth attempts"})
+                return False
         got = (self.headers.get("Authorization") or "").encode("utf-8", "replace")
         exp = f"Bearer {ADMIN_TOKEN}".encode("utf-8")
         if not hmac.compare_digest(got, exp):
+            with _AUTH_FAIL_LOCK:
+                ts_list = [t for t in _AUTH_FAILS.get(ip, []) if now - t < AUTH_FAIL_WINDOW]
+                ts_list.append(now)
+                if len(_AUTH_FAILS) >= 256 and ip not in _AUTH_FAILS:
+                    for k in [k for k, v in _AUTH_FAILS.items() if not v or now - v[-1] >= AUTH_FAIL_WINDOW]:
+                        _AUTH_FAILS.pop(k, None)
+                    if len(_AUTH_FAILS) >= 256:
+                        _AUTH_FAILS.pop(next(iter(_AUTH_FAILS)), None)
+                _AUTH_FAILS[ip] = ts_list
             self.send_json(401, {"ok": False, "error": "Unauthorized"})
             return False
+        with _AUTH_FAIL_LOCK:
+            _AUTH_FAILS.pop(ip, None)
         return True
 
     def handle_netdata_data(self, parsed_url):

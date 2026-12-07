@@ -2,8 +2,9 @@
 """Ultra-lightweight zero-fork Netdata external plugin replacing heavy go.d.plugin
 for portcheck (TCP IPv4/IPv6) and ping (unprivileged SOCK_DGRAM ICMPv4/ICMPv6).
 
-Prerequisites for unprivileged ICMP on Linux (Ubuntu/Debian):
-  sysctl -w net.ipv4.ping_group_range="0 2147483647"
+Prerequisites for unprivileged ICMP on Linux (Ubuntu/Debian) — restrict to netdata group GID:
+  GID=$(getent group netdata | cut -d: -f3)
+  sysctl -w net.ipv4.ping_group_range="${GID} ${GID}"
 
 Install:
   cp light-probe-plugin.py /usr/local/bin/light-probe-plugin.py
@@ -23,6 +24,8 @@ PORTCHECK_CONF = os.environ.get("PORTCHECK_CONF", "/etc/netdata/go.d/portcheck.c
 PING_CONF = os.environ.get("PING_CONF", "/etc/netdata/go.d/ping.conf")
 BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE_IPS", "1") != "0"
 DNS_TTL = 60.0
+DNS_STALE_MAX = 300.0
+MAX_WORKERS = max(6, min(32, int(os.environ.get("LIGHT_PROBE_WORKERS", "12"))))
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
@@ -30,6 +33,7 @@ running, reload_flag = True, False
 _stdout_lock = threading.Lock()
 _inflight_lock = threading.Lock()
 _perm_warned = False
+_blocked_warned = set()
 
 def _stop(_sig, _frame):
     global running
@@ -162,15 +166,27 @@ def resolve_target(host: str):
         infos = socket.getaddrinfo(host, None, 0, socket.SOCK_STREAM)
         # Prefer IPv4 if both exist, else IPv6
         infos.sort(key=lambda x: 0 if x[0] == socket.AF_INET else 1)
+        blocked_addr = None
         for fam, _, _, _, sockaddr in infos:
             addr = sockaddr[0]
             if not _is_blocked_ip(addr):
                 with _dns_lock:
                     _dns_cache[host] = (fam, addr, now)
                 return fam, addr
+            blocked_addr = blocked_addr or addr
+        if blocked_addr:
+            if host not in _blocked_warned:
+                _blocked_warned.add(host)
+                sys.stderr.write(f"light_probe: blocked non-public target {host} ({blocked_addr}); set BLOCK_PRIVATE_IPS=0 to allow private/VPN targets\n")
+            return None, None
     except Exception:
         pass
-    return (ent[0], ent[1]) if ent else (None, None)
+    if ent and (now - ent[2]) <= DNS_STALE_MAX:
+        return ent[0], ent[1]
+    if ent:
+        with _dns_lock:
+            _dns_cache.pop(host, None)
+    return None, None
 
 def tcp_probe(host: str, port: int, timeout: float):
     fam, ip = resolve_target(host)
@@ -227,7 +243,7 @@ def icmp_probe(host: str, count: int, timeout: float, interval: float, seq_base:
     except PermissionError:
         if not _perm_warned:
             _perm_warned = True
-            sys.stderr.write("light_probe: SOCK_DGRAM ICMP denied; run: sysctl -w net.ipv4.ping_group_range='0 2147483647'\n")
+            sys.stderr.write("light_probe: SOCK_DGRAM ICMP denied; run: GID=$(getent group netdata | cut -d: -f3); sysctl -w net.ipv4.ping_group_range=\"$GID $GID\"\n")
     except Exception:
         pass
     finally:
@@ -237,6 +253,7 @@ def icmp_probe(host: str, count: int, timeout: float, interval: float, seq_base:
     return sent, len(rtts), rtts
 
 def _write_lines(lines):
+    global running
     if not lines:
         return True
     try:
@@ -244,7 +261,8 @@ def _write_lines(lines):
             sys.stdout.write("\n".join(lines) + "\n")
             sys.stdout.flush()
         return True
-    except BrokenPipeError:
+    except (BrokenPipeError, OSError):
+        running = False
         return False
 
 def emit_charts(pc_jobs, ping_jobs, emitted):
@@ -255,15 +273,16 @@ def emit_charts(pc_jobs, ping_jobs, emitted):
             cid = f"portcheck_{name}.port_{port}_status"
             cid_lat = f"portcheck_{name}.port_{port}_connection_latency"
             active.update((cid, cid_lat))
-            if cid not in emitted:
-                emitted[cid] = (f"CHART {cid} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}")
-                emitted[cid_lat] = (f"CHART {cid_lat} '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}")
+            c1 = f"CHART {cid} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}"
+            c2 = f"CHART {cid_lat} '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}"
+            if emitted.get(cid) != c1:
+                emitted[cid], emitted[cid_lat] = c1, c2
                 out += [
-                    emitted[cid],
+                    c1,
                     "DIMENSION success success absolute 1 1",
                     "DIMENSION failed failed absolute 1 1",
                     "DIMENSION timeout timeout absolute 1 1",
-                    emitted[cid_lat],
+                    c2,
                     "DIMENSION time time absolute 1 1000",
                 ]
     for j in ping_jobs:
@@ -273,14 +292,15 @@ def emit_charts(pc_jobs, ping_jobs, emitted):
             cid = f"ping_{name}.host_packets_{hid}"
             cid_rtt = f"ping_{name}.host_rtt_{hid}"
             active.update((cid, cid_rtt))
-            if cid not in emitted:
-                emitted[cid] = (f"CHART {cid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}")
-                emitted[cid_rtt] = (f"CHART {cid_rtt} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}")
+            c1 = f"CHART {cid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}"
+            c2 = f"CHART {cid_rtt} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}"
+            if emitted.get(cid) != c1:
+                emitted[cid], emitted[cid_rtt] = c1, c2
                 out += [
-                    emitted[cid],
+                    c1,
                     "DIMENSION received received absolute 1 1",
                     "DIMENSION sent sent absolute 1 1",
-                    emitted[cid_rtt],
+                    c2,
                     "DIMENSION min min absolute 1 1000",
                     "DIMENSION max max absolute 1 1000",
                     "DIMENSION avg avg absolute 1 1000",
@@ -329,9 +349,10 @@ def main():
     global reload_flag
     emitted, inflight = {}, set()
     pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
-    emit_charts(pc_jobs, ping_jobs, emitted)
-    tcp_pool = ThreadPoolExecutor(max_workers=6)
-    icmp_pool = ThreadPoolExecutor(max_workers=6)
+    if not emit_charts(pc_jobs, ping_jobs, emitted):
+        return
+    tcp_pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+    icmp_pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
     seq, now = 1, time.monotonic()
     for j in pc_jobs + ping_jobs:
         j["next_run"] = now
@@ -339,7 +360,8 @@ def main():
         if reload_flag:
             reload_flag = False
             pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
-            emit_charts(pc_jobs, ping_jobs, emitted)
+            if not emit_charts(pc_jobs, ping_jobs, emitted):
+                break
             now = time.monotonic()
             for j in pc_jobs + ping_jobs:
                 j["next_run"] = now
