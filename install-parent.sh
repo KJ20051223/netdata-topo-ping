@@ -50,6 +50,10 @@ if [[ "${NON_INTERACTIVE}" == "0" && -r /dev/tty ]]; then
   fi
 fi
 
+[[ "${DOMAIN}" =~ ^(_|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$ ]] || { echo "Invalid domain: ${DOMAIN}" >&2; exit 2; }
+[[ "${HTTP_PORT}" =~ ^[0-9]+$ && "${HTTP_PORT}" -ge 1 && "${HTTP_PORT}" -le 65535 ]] || { echo "Invalid --port: ${HTTP_PORT}" >&2; exit 2; }
+[[ "${API_PORT}" =~ ^[0-9]+$ && "${API_PORT}" -ge 1 && "${API_PORT}" -le 65535 ]] || { echo "Invalid --api-port: ${API_PORT}" >&2; exit 2; }
+
 echo "[1/5] Installing base dependencies (python3, nginx, curl, netdata)..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -57,13 +61,18 @@ apt-get install -y -qq python3 nginx curl ca-certificates >/dev/null
 if ! command -v netdata >/dev/null 2>&1; then
   if ! apt-get install -y -qq netdata >/dev/null 2>&1; then
     echo "  -> apt has no netdata candidate; installing via official Netdata kickstart..."
-    curl -fsSL https://get.netdata.cloud/kickstart.sh -o /tmp/netdata-kickstart.sh
-    bash /tmp/netdata-kickstart.sh --dont-wait --disable-telemetry --stable-channel </dev/null
-    rm -f /tmp/netdata-kickstart.sh
+    KS_TMP="$(mktemp)"
+    trap 'rm -f "${KS_TMP:-}"' EXIT
+    curl -fsSL https://get.netdata.cloud/kickstart.sh -o "${KS_TMP}"
+    bash "${KS_TMP}" --dont-wait --disable-telemetry --stable-channel </dev/null
+    rm -f "${KS_TMP}"
   fi
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 fetch_file() {
   local rel="$1" dst="$2"
   if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/${rel}" ]]; then
@@ -86,7 +95,7 @@ PLUG_DIR="/usr/libexec/netdata/plugins.d"
 [[ -d "/opt/netdata/usr/libexec/netdata/plugins.d" ]] && PLUG_DIR="/opt/netdata/usr/libexec/netdata/plugins.d"
 mkdir -p "${PLUG_DIR}"
 printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/bin/light-probe-plugin.py "$@"\n' > "${PLUG_DIR}/light_probe.plugin"
-printf '#!/bin/sh\nexport AGENT_METRICS_FILE="%s/agent_metrics.json"\nexec /usr/bin/python3 /usr/local/bin/agent-ingest-plugin.py "$@"\n' "${DATA_DIR}" > "${PLUG_DIR}/agent_ingest.plugin"
+printf '#!/bin/sh\nexport AGENT_METRICS_FILE="/run/netdata-topo-api/agent_metrics.json"\nexec /usr/bin/python3 /usr/local/bin/agent-ingest-plugin.py "$@"\n' > "${PLUG_DIR}/agent_ingest.plugin"
 ND_GRP="$(getent group netdata >/dev/null && echo netdata || echo root)"
 chown "root:${ND_GRP}" "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
 chmod 750 "${PLUG_DIR}/light_probe.plugin" "${PLUG_DIR}/agent_ingest.plugin"
@@ -145,8 +154,15 @@ EOF
 
 ND_GID="$(getent group netdata | cut -d: -f3 || echo 0)"
 if [[ "${ND_GID}" -gt 0 ]]; then
-  echo "net.ipv4.ping_group_range = ${ND_GID} ${ND_GID}" > /etc/sysctl.d/99-netdata-topo-parent.conf
-  sysctl -q -w "net.ipv4.ping_group_range=${ND_GID} ${ND_GID}" 2>/dev/null || true
+  read -r CUR_LO CUR_HI < /proc/sys/net/ipv4/ping_group_range 2>/dev/null || { CUR_LO=1; CUR_HI=0; }
+  if (( CUR_LO > CUR_HI )); then
+    PG_LO="${ND_GID}"; PG_HI="${ND_GID}"
+  else
+    PG_LO=$(( CUR_LO < ND_GID ? CUR_LO : ND_GID ))
+    PG_HI=$(( CUR_HI > ND_GID ? CUR_HI : ND_GID ))
+  fi
+  echo "net.ipv4.ping_group_range = ${PG_LO} ${PG_HI}" > /etc/sysctl.d/99-netdata-topo-parent.conf
+  sysctl -q -w "net.ipv4.ping_group_range=${PG_LO} ${PG_HI}" 2>/dev/null || true
 fi
 systemctl enable --now netdata
 systemctl restart netdata
@@ -163,7 +179,7 @@ TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
     cat > "${APP_DIR}/env" <<EOF
 ADMIN_TOKEN="${TOKEN}"
 TOPO_DATA_DIR="${DATA_DIR}"
-AGENT_METRICS_FILE="${DATA_DIR}/agent_metrics.json"
+AGENT_METRICS_FILE="/run/netdata-topo-api/agent_metrics.json"
 LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="${API_PORT}"
 NETDATA_URL="http://127.0.0.1:19999"
@@ -185,11 +201,13 @@ EnvironmentFile=${APP_DIR}/env
 ExecStart=/usr/bin/python3 ${APP_DIR}/probe_api.py
 Restart=always
 RestartSec=3
+RuntimeDirectory=netdata-topo-api
+RuntimeDirectoryMode=0755
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=${DATA_DIR} /etc/netdata/go.d
+ReadWritePaths=${DATA_DIR} /etc/netdata/go.d /run/netdata-topo-api
 
 [Install]
 WantedBy=multi-user.target
@@ -202,7 +220,7 @@ echo "[5/5] Configuring hardened Nginx site..."
 cat > /etc/nginx/conf.d/netdata-topo-zones.conf <<'EOF'
 proxy_cache_path /var/cache/nginx/netdata_api levels=1:2 keys_zone=netdata_api:4m max_size=32m inactive=5m use_temp_path=off;
 limit_req_zone $binary_remote_addr zone=api_data_rl:4m rate=12r/s;
-limit_req_zone $binary_remote_addr zone=api_probes_rl:4m rate=2r/s;
+limit_req_zone $binary_remote_addr zone=api_probes_rl:4m rate=10r/m;
 EOF
 mkdir -p /var/cache/nginx/netdata_api /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
 
@@ -218,21 +236,35 @@ ${LISTEN_V6}
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header Referrer-Policy "no-referrer" always;
 
-    location = / { try_files /index.html =404; add_header Cache-Control "no-cache" always; }
+    location ~* (\.bak|\.old|\.orig|\.tmp|\.swp|/\.[^/]+) { return 404; }
+    location = / {
+        try_files /index.html =404;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'" always;
+    }
     location = /api/probes/meta {
         limit_except GET HEAD { deny all; }
+        limit_req zone=api_data_rl burst=20 nodelay;
         proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
         proxy_cache netdata_api; proxy_cache_key "probes_meta"; proxy_cache_valid 200 2s; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        add_header X-Content-Type-Options "nosniff" always;
     }
     location ^~ /api/probes {
-        limit_req zone=api_probes_rl burst=15 nodelay;
+        limit_req zone=api_probes_rl burst=10 nodelay;
         proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
         proxy_read_timeout 70s; client_max_body_size 64k;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
     }
     location ^~ /api/agent/ {
         limit_req zone=api_data_rl burst=40 nodelay; access_log off;
         proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
         proxy_http_version 1.1; client_max_body_size 32k;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
     }
     location = /api/v3/data {
         limit_except GET HEAD { deny all; }
@@ -244,10 +276,11 @@ ${LISTEN_V6}
         if (\$arg_contexts !~ "^(portcheck\.status|portcheck\.latency|ping\.host_packets|ping\.host_rtt|tunnel\.traffic)((%7[cC]|[|])(portcheck\.status|portcheck\.latency|ping\.host_packets|ping\.host_rtt|tunnel\.traffic)){0,4}\$") { return 403; }
         if (\$arg_after !~ "^-(30|60|300|1800|3600|21600|86400)\$") { return 403; }
         if (\$arg_points !~ "^(3|30|60|90|120|144|288|300|360|720|4320)\$") { return 403; }
-        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr; proxy_http_version 1.1;
         proxy_cache netdata_api; proxy_cache_key "v3d|\$arg_contexts|\$arg_after|\$arg_points|\$arg_group_by|\$arg_time_group|\$arg_tier|\$arg_options|\$arg_format";
         proxy_cache_bypass \$http_authorization; proxy_no_cache \$http_authorization;
         proxy_cache_valid 200 1s; proxy_cache_lock on; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        add_header X-Content-Type-Options "nosniff" always;
     }
     location / { return 404; }
 }
@@ -274,12 +307,15 @@ fi
 PORT_SUFFIX=""
 [[ ("${SCHEME}" == "http" && "${HTTP_PORT}" != "80") || ("${SCHEME}" == "https" && "${HTTP_PORT}" != "443") ]] && PORT_SUFFIX=":${HTTP_PORT}"
 
+HTTP_WARN=""
+[[ "${SCHEME}" == "http" ]] && HTTP_WARN=$'\n[WARN] Running over plaintext HTTP. Before adding public child agents, enable HTTPS (Cloudflare proxy or certbot) so tokens and probe targets are encrypted.'
+
 cat <<EOF
 
 ======================================================
 [OK] netdata-topo-ping Parent installed successfully!
 Web URL     : ${SCHEME}://${DISP_HOST}${PORT_SUFFIX}/
 Admin Token : run 'grep ADMIN_TOKEN ${APP_DIR}/env' on this server
-Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入新机器" to add child nodes!
+Next step   : Open the Web UI -> Unlock Admin -> Click "+ 接入新机器" to add child nodes!${HTTP_WARN}
 ======================================================
 EOF

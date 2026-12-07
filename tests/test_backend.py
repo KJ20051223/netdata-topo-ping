@@ -162,6 +162,9 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             headers = {"X-Real-IP": "198.51.100.99", "Authorization": "Bearer wrong"}
             client_address = ("127.0.0.1", 12345)
             _client_ip = probe_api.Handler._client_ip
+            _auth_rate_limited = probe_api.Handler._auth_rate_limited
+            _auth_record_fail = probe_api.Handler._auth_record_fail
+            _auth_clear_fail = probe_api.Handler._auth_clear_fail
             check_auth = probe_api.Handler.check_auth
             def send_json(self, code, _obj, **_kw):
                 codes.append(code)
@@ -171,26 +174,37 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
                 self.assertFalse(h.check_auth())
             self.assertEqual(codes[:probe_api.AUTH_FAIL_LIMIT], [401] * probe_api.AUTH_FAIL_LIMIT)
             self.assertEqual(codes[probe_api.AUTH_FAIL_LIMIT:], [429, 429])
+            # Clearing agent bucket must NOT clear admin lockout bucket
+            h._auth_clear_fail("agent", "198.51.100.99")
+            self.assertTrue(h._auth_rate_limited("admin", "198.51.100.99"))
+            # Non-loopback peer must NOT trust spoofed X-Real-IP
+            h.client_address = ("203.0.113.5", 54321)
+            self.assertEqual(h._client_ip(), "203.0.113.5")
         finally:
             probe_api.ADMIN_TOKEN = orig_tok
             probe_api._AUTH_FAILS.clear()
 
     def test_pull_agent_ingest_isolation_and_plugin_emit(self):
         import importlib.util
-        # Verify agent-ingest-plugin emits charts & marks obsolete cleanly
+        # Verify agent-ingest-plugin emits once per fresh ts (no multi-emit or fake-alive) & marks obsolete cleanly
         spec = importlib.util.spec_from_file_location("agent_ingest", ROOT / "deploy" / "netdata" / "agent-ingest-plugin.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        emitted, captured = {}, []
+        emitted, captured, last_ts = {}, [], {}
         orig_w = mod.write_lines
         mod.write_lines = lambda lines: (captured.extend(lines), True)[1]
         try:
             now = mod.time.time()
-            mod.emit_tick({"ag1-hk": {"mode": "tcp", "interval": 1, "ts": now, "status": "success", "latencyMs": 12.5, "sent": 3, "received": 3, "minMs": 10.0, "maxMs": 14.0, "avgMs": 12.0}}, emitted, now)
-            self.assertTrue(any("CHART portcheck_ag1-hk.port_0_status " in l for l in captured))
-            self.assertTrue(any("CHART ping_ag1-hk.host_rtt_target " in l for l in captured))
+            sample = {"ag1-hk": {"mode": "tcp", "interval": 5, "ts": now, "status": "success", "latencyMs": 12.5, "sent": 3, "received": 3, "minMs": 10.0, "maxMs": 14.0, "avgMs": 12.0}}
+            mod.emit_tick(sample, emitted, now, last_ts)
+            self.assertTrue(any("BEGIN portcheck_ag1-hk.port_0_status" in l for l in captured))
+            self.assertTrue(any("BEGIN ping_ag1-hk.host_rtt_target" in l for l in captured))
+            # Second tick with SAME ts must NOT re-emit BEGIN/SET (prevents 5x count amplification & fake-alive)
             captured.clear()
-            mod.emit_tick({}, emitted, now)
+            mod.emit_tick(sample, emitted, now + 1.0, last_ts)
+            self.assertFalse(any(l.startswith("BEGIN ") for l in captured), f"Duplicate emit on stale ts: {captured}")
+            captured.clear()
+            mod.emit_tick({}, emitted, now + 2.0, last_ts)
             self.assertTrue(any(l.endswith(" 'obsolete'") for l in captured))
         finally:
             mod.write_lines = orig_w

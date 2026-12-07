@@ -34,13 +34,22 @@ done
   echo "Usage: $0 --url <https://parent-domain> --id <agent-id> --token <agent-token>" >&2
   exit 2
 }
+[[ "${PARENT_URL}" =~ ^https?://[^[:space:]\"\']+$ ]] || { echo "Invalid --url format." >&2; exit 2; }
+[[ "${AGENT_ID}" =~ ^[A-Za-z0-9_-]{2,40}$ ]] || { echo "Invalid --id format." >&2; exit 2; }
+[[ "${AGENT_TOKEN}" =~ ^[A-Za-z0-9_-]{16,128}$ ]] || { echo "Invalid --token format." >&2; exit 2; }
+if [[ "${PARENT_URL}" == http://* ]]; then
+  echo "[WARN] Connecting over plaintext HTTP; use HTTPS in production to protect tokens & probe targets." >&2
+fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
 
 id -u "${USER_NAME}" >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -M "${USER_NAME}"
 AGENT_GID="$(id -g "${USER_NAME}")"
 mkdir -p "${APP_DIR}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/topo_agent.py" ]]; then
   cp "${SCRIPT_DIR}/topo_agent.py" "${APP_DIR}/topo_agent.py"
 else

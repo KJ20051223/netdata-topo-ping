@@ -3704,7 +3704,7 @@
     if (editorTab === 'edges') {
       const {allNodes, allEdges} = getActiveGraph();
       const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)} (${esc(ROLE_LABELS[n.role] || n.role)})</option>`).join('');
-      const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}"${k === 'CN' ? ' selected' : ''}>${esc(v.name)} (${k})</option>`).join('');
+      const flagOpts = sel => Object.entries(FLAGS).map(([k, v]) => `<option value="${k}"${k === (sel || 'CN') ? ' selected' : ''}>${esc(v.name)} (${k})</option>`).join('');
       const managedMap = new Map(probeMgr.probes.map(p => [p.key, p]));
       const probeEdges = (config.settings.autoHideRemoved && hasLiveDiscovery ? getActiveGraph().edges : allEdges).filter(e => e.probeKey);
       const staticEdges = allEdges.filter(e => !e.probeKey);
@@ -3724,12 +3724,13 @@
             </div>
             <button type="button" class="btn btn-xs btn-danger" data-del-agent="${esc(a.id)}">解绑</button>
           </div>`).join('')}</div>` : '';
+        const httpWarn = probeMgr.newCmd?.cmd.includes("--url 'http://") ? `<div style="margin-top:5px;font-size:.7rem;color:var(--warn)">⚠ 当前为明文 HTTP，公网使用建议先开启 HTTPS（Cloudflare 或 certbot）以加密 Token 与探测目标；命令前加空格可避免写入 shell 历史。</div>` : '';
         const cmdBox = probeMgr.newCmd ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--good);background:rgba(16,185,129,0.08)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px">
             <span style="font-size:.75rem;font-weight:600;color:var(--good)">一键接入命令 · ${esc(probeMgr.newCmd.name)}（仅显示一次）</span>
             <button type="button" class="btn btn-xs btn-primary" id="copy-agent-cmd">复制命令</button>
           </div>
-          <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>
+          <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>${httpWarn}
         </div>` : '';
         const onboardCard = `<form class="pub-card" id="backend-agent-form">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
@@ -3738,7 +3739,7 @@
           </div>
           <div class="ed-row">
             <div class="field"><label>机器名称</label><input name="name" required placeholder="如 日本东京 / 香港入口"></div>
-            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts}</select><select name="role" style="flex:0 0 88px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" style="flex:0 0 88px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <span class="meta-line" style="font-size:.72rem">目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速</span>
@@ -3765,7 +3766,7 @@
           </div>
           <div class="ed-row">
             <div class="field"><label>自定义名称（目标节点名）</label><input name="name" required value="${esc(draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
-            <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts.replace(`value="${draft?.flag || 'CN'}"`, `value="${draft?.flag || 'CN'}" selected`)}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
+            <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>

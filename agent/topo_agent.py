@@ -185,43 +185,53 @@ class ParentClient:
                 if attempt == 1:
                     raise
 
-def _run_job(job: dict, seq: int):
+def _run_tcp_job(job: dict):
     key = job["key"]
     try:
-        mode = job.get("mode", "tcp_only")
-        host = job.get("host", "")
-        rec = {"key": key}
-        if mode in ("tcp", "tcp_only") and job.get("port"):
-            st, lat = tcp_probe(host, int(job["port"]), 2.0)
+        st, lat = tcp_probe(job.get("host", ""), int(job["port"]), 2.0)
+        with _res_lock:
+            rec = _pending_results.setdefault(key, {"key": key})
             rec["status"] = st
             if lat is not None:
                 rec["latencyMs"] = lat
-        if mode in ("tcp", "icmp"):
-            cnt = max(1, min(10, int(job.get("packets", 3))))
-            per_to = max(0.4, min(2.0, 3.0 / cnt))
-            sent, rcv, rtts = icmp_probe(host, cnt, per_to, seq)
+            else:
+                rec.pop("latencyMs", None)
+    finally:
+        with _inflight_lock:
+            _inflight.discard(("tcp", key))
+
+def _run_icmp_job(job: dict, seq: int):
+    key = job["key"]
+    try:
+        cnt = max(1, min(10, int(job.get("packets", 3))))
+        per_to = max(0.4, min(2.0, 3.0 / cnt))
+        sent, rcv, rtts = icmp_probe(job.get("host", ""), cnt, per_to, seq)
+        with _res_lock:
+            rec = _pending_results.setdefault(key, {"key": key})
             rec["sent"], rec["received"] = sent, rcv
             if rtts:
                 rec["minMs"], rec["maxMs"], rec["avgMs"] = min(rtts), max(rtts), round(sum(rtts) / len(rtts), 3)
-        with _res_lock:
-            _pending_results[key] = rec
+            else:
+                for fk in ("minMs", "maxMs", "avgMs"):
+                    rec.pop(fk, None)
     finally:
         with _inflight_lock:
-            _inflight.discard(key)
+            _inflight.discard(("icmp", key))
 
 def main():
     if not (PARENT_URL and AGENT_ID and AGENT_TOKEN):
         sys.stderr.write("TOPO_PARENT_URL, TOPO_AGENT_ID, TOPO_AGENT_TOKEN are required\n")
         sys.exit(2)
     client = ParentClient(PARENT_URL, AGENT_ID, AGENT_TOKEN)
-    pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+    tcp_pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+    icmp_pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
     jobs, etag, seq = [], "", 1
     next_poll, next_push = 0.0, time.monotonic() + PUSH_SEC
+    poll_fail, push_fail = 0, 0
     print(f"[topo-agent] started id={AGENT_ID} parent={PARENT_URL}", flush=True)
     while running:
         now = time.monotonic()
         if now >= next_poll:
-            next_poll = now + POLL_SEC
             try:
                 st, hdrs, raw = client._req("GET", "/api/agent/desired", extra_headers={"If-None-Match": etag} if etag else None)
                 if st == 200:
@@ -232,35 +242,58 @@ def main():
                         j["next_run"] = old_next.get(j["key"], now)
                     jobs = new_jobs
                     etag = hdrs.get("ETag") or hdrs.get("etag") or etag
+                    poll_fail = 0
+                    next_poll = now + POLL_SEC
                     print(f"[topo-agent] synced {len(jobs)} probe(s)", flush=True)
-                elif st in (401, 403):
-                    sys.stderr.write(f"[topo-agent] auth failed (HTTP {st}); check TOPO_AGENT_ID / TOPO_AGENT_TOKEN\n")
+                elif st == 304:
+                    poll_fail = 0
+                    next_poll = now + POLL_SEC
+                else:
+                    poll_fail = min(poll_fail + 1, 6)
+                    next_poll = now + min(60.0, POLL_SEC * (2 ** poll_fail))
+                    sys.stderr.write(f"[topo-agent] poll HTTP {st}, backing off\n")
             except Exception as err:
+                poll_fail = min(poll_fail + 1, 6)
+                next_poll = now + min(60.0, POLL_SEC * (2 ** poll_fail))
                 sys.stderr.write(f"[topo-agent] poll warn: {err}\n")
         for j in jobs:
             if j.get("next_run", 0) <= now + 0.05:
                 j["next_run"] = now + max(1, int(j.get("interval", 1)))
-                k = j["key"]
-                with _inflight_lock:
-                    if k in _inflight:
-                        continue
-                    _inflight.add(k)
-                pool.submit(_run_job, j, seq)
-                seq = (seq + int(j.get("packets", 3))) & 0x7FFF
+                k, mode = j["key"], j.get("mode", "tcp_only")
+                if mode in ("tcp", "tcp_only") and j.get("port"):
+                    with _inflight_lock:
+                        if ("tcp", k) not in _inflight:
+                            _inflight.add(("tcp", k))
+                            tcp_pool.submit(_run_tcp_job, j)
+                if mode in ("tcp", "icmp"):
+                    with _inflight_lock:
+                        if ("icmp", k) not in _inflight:
+                            _inflight.add(("icmp", k))
+                            icmp_pool.submit(_run_icmp_job, j, seq)
+                            seq = (seq + int(j.get("packets", 3))) & 0x7FFF
         if now >= next_push:
-            next_push = now + PUSH_SEC
             with _res_lock:
                 batch = list(_pending_results.values())
                 _pending_results.clear()
             if batch:
                 try:
                     st, _, _ = client._req("POST", "/api/agent/ingest", body={"ts": int(time.time()), "results": batch})
-                    if st not in (200, 204):
-                        sys.stderr.write(f"[topo-agent] ingest HTTP {st}\n")
+                    if st in (200, 204):
+                        push_fail = 0
+                        next_push = now + PUSH_SEC
+                    else:
+                        push_fail = min(push_fail + 1, 5)
+                        next_push = now + min(30.0, PUSH_SEC * (2 ** push_fail))
+                        sys.stderr.write(f"[topo-agent] ingest HTTP {st}, backing off\n")
                 except Exception as err:
+                    push_fail = min(push_fail + 1, 5)
+                    next_push = now + min(30.0, PUSH_SEC * (2 ** push_fail))
                     sys.stderr.write(f"[topo-agent] push warn: {err}\n")
+            else:
+                next_push = now + PUSH_SEC
         time.sleep(0.2)
-    pool.shutdown(wait=False)
+    tcp_pool.shutdown(wait=False)
+    icmp_pool.shutdown(wait=False)
 
 if __name__ == "__main__":
     main()
