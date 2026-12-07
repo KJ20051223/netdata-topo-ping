@@ -9,7 +9,7 @@
 
 如果你在服务器上使用 Claude Code / Codex / OpenClaw / Antigravity 等 AI 运维助手，直接复制下面这句话发给它即可自动完成适配与部署：
 
-> 请克隆 https://github.com/KJ20051223/netdata-topo-ping 并阅读 README.md，结合我当前服务器上的 Netdata（按「Netdata 最小化原则」仅保留 `portcheck` / `ping` / 可选 `tunnel.traffic` 并关闭无关重插件、在子机 `stream.conf` 开启图表白名单过滤），帮我部署单文件前端 `frontend/index.html`、配置带白名单与脱敏代理的 Nginx 反代，并按需安装可选的 `backend/probe_api.py` 探针管理服务与 `agents.json`，完成后用公网地址验证 `/api/v3/data`（及 `/api/probes`）全部返回 200 并把访问地址和管理口令发给我。
+> 请克隆 https://github.com/KJ20051223/netdata-topo-ping 并阅读 README.md，结合我当前服务器上的 Netdata（按「Netdata 最小化原则」仅保留 `portcheck` / `ping` / 可选 `tunnel.traffic` 并关闭无关重插件、在子机 `stream.conf` 开启图表白名单过滤），帮我部署单文件前端 `frontend/index.html`、配置带白名单与脱敏代理的 Nginx 反代，并按需安装可选的 `backend/probe_api.py` 探针管理服务与 `agents.json`，完成后验证 `/api/v3/data` 与 `/api/probes/meta` 正常返回，并将访问地址及口令文件路径（切勿在对话中明文输出 `ADMIN_TOKEN`）告诉我。
 
 ## 核心依赖：Netdata
 
@@ -29,10 +29,10 @@ Netdata 默认全开很重（`eBPF`、`ML`、`health`、全套系统采集插件
 
 - **只保留必要插件**：主/子机全部关闭 `ebpf`、`ml`、`health`、`otel`、`apps`、`proc`、`diskspace`、`cgroups`、`tc`、`systemd-journal`、`network-viewer`、`statsd` 等重型插件；`go.d.conf` 设 `default_run: no`、`max_procs: 1`，仅开启 `ping` 与 `portcheck`。
 - **子机无盘无 Web + 流白名单过滤**：子机设 `[db] db = ram`（`retention = 300`）、`[web] mode = none`，并在 `stream.conf` 加 `send charts matching = portcheck_* ping_* tunnel.*`，可削减主节点约 85% 的接收带宽与解析开销。
-- **主节点限内存与微缓存**：主节点保持 `storage tiers = 3`、`dbengine page cache size = 16MiB`、`web server threads = 4`，配合 Nginx `1s` 微缓存合并并发轮询。
-- **实测资源开销（4 节点 · 1 秒采样粒度）**：
+- **主节点限内存与微缓存**：主节点使用 `storage tiers = 1`、`dbengine page cache size = 8MiB`、`web server threads = 2`、`[cloud] enabled = no`，可选以零派生 [light-probe-plugin.py](deploy/netdata/light-probe-plugin.py) 替换主节点 `go.d.plugin`，配合 Nginx 微缓存合并并发轮询。
+- **实测资源开销（4 节点 · 1 秒轮询 + 30s 增量缓冲）**：
   - **子机**：Netdata 主进程约 **24 MiB 内存、~1% CPU**；
-  - **主节点（1C 512M）**：汇聚 4 台机器 + 1 秒历史存储 + 托管网页，整机稳态 CPU 仅 **3%–7%**，仍剩余 150 MiB+ 可用内存。
+  - **主节点（1C 512M）**：汇聚 4 台机器 + 1 秒历史存储 + 托管网页，整机稳态 CPU 仅 **3%–5%**（idle 93%–96%），仍剩余 **190–200 MiB** 可用内存。
 
 开箱即用的精简模板见 [deploy/netdata/minimal-parent.example.conf](deploy/netdata/minimal-parent.example.conf) 与 [deploy/netdata/minimal-child.example.conf](deploy/netdata/minimal-child.example.conf)。
 
@@ -60,12 +60,14 @@ netdata-topo-ping/
 │   ├── cloudflare-realip.sh             # 一键生成 Cloudflare 官方回源 IP 与防绕过配置
 │   ├── netdata-port-guard.nft.example   # 独立 nftables 规则：锁死 Netdata 端口仅本机与子机可连
 │   └── netdata/
-│       ├── minimal-parent.example.conf  # 主节点极简低占用配置（关闭无关重插件 + ACL）
+│       ├── minimal-parent.example.conf  # 主节点极简低占用配置（单层库 + 8MiB 缓存 + ACL）
 │       ├── minimal-child.example.conf   # 子机极简配置（db=ram + mode=none + 流过滤）
+│       ├── light-probe-plugin.py        # 可选：零派生轻量双栈 TCP/ICMP 插件（替代主节点 go.d.plugin）
 │       ├── parent-acl.example.conf      # Netdata 主节点 [web] ACL 与子机 stream.conf 过滤模板
 │       ├── portcheck.example.conf       # Netdata go.d/portcheck.conf 示例
 │       ├── ping.example.conf            # Netdata go.d/ping.conf 示例
 │       └── tunnel_traffic.md            # 可选：tunnel.traffic 单隧道流量上报规范
+├── tests/                          # 后端 & 前端核心纯函数自动化单元测试
 ├── demo/
 │   └── preview_server.js           # 零依赖本地演示服务器
 └── docs/
@@ -109,7 +111,7 @@ python3 /opt/netdata-topo-api/probe_api.py --sync <agent_id>
 
 如需将监控页公开发布给他人浏览，建议完整启用以下防护层（对应模板均在 `deploy/` 中）：
 
-1. **API 透明脱敏（防 F12 泄露目标 IP / 落地域名 / 业务端口）**：将 `/api/v3/data` 经由 `backend/probe_api.py` 转发，自动清空 `summary.labels` 并把所有 `portcheck` 端口重写为 `port_0`、`ping` 目标重写为 `_target`，同时清洗 `/api/probes/meta` 与拓扑 `ipMask`；脱敏代理内建线程本地 HTTP Keep-Alive 连接复用与 `result.data` 数值矩阵零解析旁路（仅解析 ~4 KB 元数据），CPU 与内存开销显著低于整包反序列化。
+1. **API 透明脱敏（防 F12 泄露目标 IP / 落地域名 / 业务端口）**：将 `/api/v3/data` 经由 `backend/probe_api.py` 转发，自动清空 `summary.labels` 并把所有 `portcheck` 端口重写为 `port_0`、`ping` 目标（含 IPv6 与带 `.` 任务名）重写为 `_target`，同时按字段白名单清洗 `/api/probes/meta` 与拓扑 `ipMask`/`subtitle`；脱敏代理内建进程级 `LifoQueue` HTTP Keep-Alive 连接池与 `result.data` 数值矩阵零解析旁路（仅解析 ~4 KB 元数据），CPU 与内存开销显著低于整包反序列化。
 2. **游客权限隔离**：未解锁「🔒 管理员」时隐藏并拦截「导出快照」、画布编辑与全部 `/api/probes` 写接口（服务端使用 `hmac.compare_digest` 校验 Bearer Token）；如需同时对游客隐藏实时带宽，可在 `probe_api.py` 将 `"tunnel.traffic"` 移入 `ALLOWED_ADMIN_CONTEXTS`。
 3. **锁死 Netdata 原生端口（防绕过 Nginx 直扫面板）**：参考 `deploy/netdata/parent-acl.example.conf` 配置 `allow dashboard from = localhost`，并配合 `deploy/netdata-port-guard.nft.example` 在内核层仅放行本机与子机 IP（IPv4 + IPv6）。
 4. **防源站直连与伪造限速头**：如前端接入 Cloudflare，运行 `deploy/cloudflare-realip.sh` 生成官方回源 IP 段配置，开启 `default_server` 的 `ssl_reject_handshake on`（拒绝裸 IP 吐证书），并对非 CF 来源返回 `444`（80 端口保留 `/.well-known/acme-challenge/` 供 Certbot 自动续签）。

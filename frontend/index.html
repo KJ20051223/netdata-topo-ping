@@ -1185,6 +1185,8 @@
       const im = cleanText(e.ipMask, 80); if (im) item.ipMask = im;
       const th = cleanText(e.trafficHost, 64); if (th) item.trafficHost = th;
       const tk = cleanText(e.trafficKey, 96); if (tk) item.trafficKey = tk;
+      const wm = Number(e.warnMs); if (Number.isFinite(wm) && wm > 0 && wm <= 60000) item.warnMs = Math.round(wm * 10) / 10;
+      const bm = Number(e.badMs); if (Number.isFinite(bm) && bm > 0 && bm <= 60000) item.badMs = Math.round(bm * 10) / 10;
       edges.push(item);
     }
     const hiddenProbes = Array.isArray(parsed.hiddenProbes)
@@ -1193,12 +1195,13 @@
     return {version: 2, settings, nodes, edges, hiddenProbes};
   }
 
+  let hashPreviewMode = false;
   function loadConfig() {
     try {
       const m = location.hash.match(/(?:^#|&)cfg=([A-Za-z0-9_-]+)/);
       if (m) {
         const fromHash = normalizeConfig(decodeConfigHash(m[1]));
-        if (fromHash) return fromHash;
+        if (fromHash) { hashPreviewMode = true; return fromHash; }
       }
     } catch {}
     try {
@@ -1210,9 +1213,17 @@
     }
   }
 
+  const SENSITIVE_HOST_RE = /(\d{1,3}\.\d{1,3}|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:|[a-zA-Z0-9-]+\.[a-zA-Z]{2,}|\*)/;
+  function sanitizeExportConfig(cfg) {
+    const clean = normalizeConfig(cfg) || cloneDefault();
+    clean.nodes = clean.nodes.map(n => ({...n, subtitle: (n.subtitle && SENSITIVE_HOST_RE.test(n.subtitle)) ? '' : (n.subtitle || '')}));
+    clean.edges = clean.edges.map(e => ({...e, ipMask: (e.ipMask && SENSITIVE_HOST_RE.test(e.ipMask)) ? '已脱敏' : (e.ipMask || '')}));
+    return clean;
+  }
+
   function exportBakedHtml() {
     const markerRe = /\/\*__DEFAULT_CONFIG_START__\*\/[\s\S]*?\/\*__DEFAULT_CONFIG_END__\*\//;
-    const safeJson = JSON.stringify(normalizeConfig(config) || DEFAULT_CONFIG, null, 2)
+    const safeJson = JSON.stringify(sanitizeExportConfig(config), null, 2)
       .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
       .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     const bakedCfg = '/*__DEFAULT_CONFIG_START__*/\n  const DEFAULT_CONFIG = ' + safeJson.replace(/\n/g, '\n  ') + ';\n  /*__DEFAULT_CONFIG_END__*/';
@@ -1227,7 +1238,7 @@
 
   let topoSaveTimer = null, topoSavePending = false, lastServerTopoSig = '';
   function pushTopologyToServer() {
-    if (!isAdminUnlocked() || standalone || demoMode || !probeMgr.token) return;
+    if (!isAdminUnlocked() || standalone || demoMode || hashPreviewMode || !probeMgr.token) return;
     topoSavePending = true;
     clearTimeout(topoSaveTimer);
     topoSaveTimer = setTimeout(async () => {
@@ -1635,7 +1646,7 @@
       if (typeof label !== 'string') continue;
       const m1 = label.match(/^success,portcheck_(.+)\.port_(\d{1,5})_status(?:@(.+))?$/);
       if (m1) { found.add(m1[1]); if (m1[3]) hostMap.set(m1[1], resolveHost(m1[3])); }
-      const m2 = label.match(/^sent,ping_(.+)\.host_packets_([a-zA-Z0-9_]+)(?:@(.+))?$/);
+      const m2 = label.match(/^sent,ping_(.+)\.host_packets_([a-zA-Z0-9_.:-]+)(?:@(.+))?$/);
       if (m2) { found.add(m2[1]); if (m2[3] && !hostMap.has(m2[1])) hostMap.set(m2[1], resolveHost(m2[3])); }
     }
     return {found, hostMap};
@@ -1775,13 +1786,13 @@
     trafficState.req24h = ctrl;
     try {
       const params = new URLSearchParams({
-        contexts:'tunnel.traffic', after:'-86400', points:'3',
+        contexts:'tunnel.traffic', after:'-86400', points:'288',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
       const res = await fetch('/api/v3/data?' + params, {signal:ctrl.signal, cache:'no-store'});
       if (!res.ok) { trafficState.next24h = Date.now() + 30000; return; }
       const json = await res.json();
-      const step = Number(json?.view?.update_every) || 28800;
+      const step = Number(json?.view?.update_every) || 300;
       const parsed = parseTrafficJson(json);
       if (!parsed || !parsed.size) { trafficState.next24h = Date.now() + 30000; return; }
       trafficState.vol24h.clear();
@@ -1884,17 +1895,22 @@
       };
       const pingPrefix = 'sent,ping_' + key + '.host_packets_';
       const sentCol = labels.findIndex(v => typeof v === 'string' && v.startsWith(pingPrefix)
-        && /^[a-zA-Z0-9_]+(?:@[^@]+)?$/.test(v.slice(pingPrefix.length)));
+        && /^[a-zA-Z0-9_.:-]+(?:@[^@]+)?$/.test(v.slice(pingPrefix.length)));
       const recvCol = sentCol < 0 ? -1 : labels.indexOf('received' + labels[sentCol].slice(4));
       const read = (row, dim) => readCell(row[cols[dim]]);
       let needsIcmpRtt = !endpoint && sentCol >= 0;
       series[key] = rows.map(row => {
-        const status = ['success','timeout','failed'].find(dim => read(row, dim) > .5) ?? null;
-        const value = status === 'success' ? read(row, 'latency') : null;
+        const sOk = read(row, 'success'), sTo = read(row, 'timeout'), sFl = read(row, 'failed');
+        const okW = sOk ?? 0, failW = (sTo ?? 0) + (sFl ?? 0), totalW = okW + failW;
+        let status = null;
+        if (totalW > 0.01) {
+          status = okW >= failW ? 'success' : ((sTo ?? 0) >= (sFl ?? 0) ? 'timeout' : 'failed');
+        }
+        const value = (sOk !== null && sOk > 0.01) ? read(row, 'latency') : null;
         const sent = readCell(row[sentCol]), recv = readCell(row[recvCol]);
         const hasPkt = sent !== null && recv !== null && sent > 0 && recv >= 0 && recv <= sent + 1e-6;
         if (status === null && hasPkt) needsIcmpRtt = true;
-        return {time:row[0] * 1000, value, status, sent:hasPkt ? sent : 0, lost:hasPkt ? Math.max(0, sent - recv) : 0};
+        return {time:row[0] * 1000, value, status, okW, failW, totalW, sent:hasPkt ? sent : 0, lost:hasPkt ? Math.max(0, sent - recv) : 0};
       });
       if (needsIcmpRtt) icmpOnlyKeys.push(key);
     }
@@ -1940,8 +1956,14 @@
                 if (pt.status !== null) continue;
                 const row = rByTime.get(pt.time);
                 const rtt = row ? readCell(row[col]) : null;
-                if (rtt !== null && pt.sent > pt.lost) { pt.status = 'success'; pt.value = rtt; }
-                else if (pt.sent > 0 && pt.lost >= pt.sent) { pt.status = 'timeout'; pt.value = null; }
+                if (rtt !== null && pt.sent > pt.lost) {
+                  pt.status = 'success'; pt.value = rtt;
+                  const frac = pt.sent > 0 ? Math.min(1, Math.max(0, pt.lost / pt.sent)) : 0;
+                  pt.okW = 1 - frac; pt.failW = frac; pt.totalW = 1;
+                } else if (pt.sent > 0 && pt.lost >= pt.sent) {
+                  pt.status = 'timeout'; pt.value = null;
+                  pt.okW = 0; pt.failW = 1; pt.totalW = 1;
+                }
               }
             }
           }
@@ -1958,9 +1980,15 @@
     const probes = samples.filter(p => p.status !== null);
     const successful = samples.filter(p => p.time > end - 60000 && p.value !== null);
     const lastProbe = probes.at(-1);
+    let totW = 0, failW = 0;
+    for (const p of probes) {
+      const tw = Number.isFinite(p.totalW) && p.totalW > 0 ? p.totalW : 1;
+      const fw = Number.isFinite(p.failW) ? p.failW : (p.status !== 'success' ? tw : 0);
+      totW += tw; failW += fw;
+    }
     return {
       probe: lastProbe && end - lastProbe.time <= 60000 ? lastProbe.status : null,
-      failure: probes.length ? 100 * probes.filter(p => p.status !== 'success').length / probes.length : null,
+      failure: totW > 0 ? 100 * failW / totW : null,
       rtt: successful.length ? successful.reduce((sum, p) => sum + p.value, 0) / successful.length : null
     };
   }
@@ -1993,8 +2021,13 @@
       raw.series[key] = [...samples.values()];
       const bins = Array.from({length:count}, (_, i) => ({time:start + step * (i + 1), sum:0, count:0}));
       const total = {probes:0, failures:0, sent:0, lost:0};
-      for (const {time, value, status, sent, lost} of samples.values()) {
-        if (status !== null) { total.probes++; if (status !== 'success') total.failures++; }
+      for (const p of samples.values()) {
+        const {time, value, status, sent, lost} = p;
+        if (status !== null) {
+          const tw = Number.isFinite(p.totalW) && p.totalW > 0 ? p.totalW : 1;
+          const fw = Number.isFinite(p.failW) ? p.failW : (status !== 'success' ? tw : 0);
+          total.probes += tw; total.failures += fw;
+        }
         total.sent += sent; total.lost += lost;
         if (value === null) continue;
         const idx = Math.min(count - 1, Math.max(0, Math.ceil((time - start) / step) - 1));
@@ -2009,7 +2042,12 @@
   function loadBaselineCache() {
     try {
       const obj = JSON.parse(localStorage.getItem(BASELINE_STORAGE_KEY) || '{}');
-      return obj && typeof obj === 'object' ? obj : {};
+      if (!obj || typeof obj !== 'object') return {};
+      const now = Date.now(), pruned = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (v && typeof v === 'object' && Number.isFinite(v.ts) && (now - v.ts < BASELINE_TTL_MS)) pruned[k] = v;
+      }
+      return pruned;
     } catch { return {}; }
   }
   const baselineCache = loadBaselineCache(), liveBaseline = new Map();
@@ -2530,7 +2568,7 @@
       const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
       const isUserEdge = nodeMap.get(g.from)?.role === 'user';
       const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
-      const labelColor = m.stale ? '#6f849e' : m.state === 'bad' ? '#fda4af' : m.state === 'warn' ? '#fcd34d' : m.state === 'good' ? '#6ee7b7' : '#9eb1c7';
+      const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillDef;
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
       const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
@@ -2546,12 +2584,13 @@
         <path class="edge-casing" d="${geom.d}"/>
         <path class="edge-path" d="${geom.d}" marker-end="url(#${arr})"/>
       </g>`;
-      if (!isUserEdge && (m.state === 'good' || m.state === 'warn')) {
+      if (!isUserEdge) {
+        const activeFlow = m.state === 'good' || m.state === 'warn';
         const hostName = matchNodeHostName(nodeMap.get(g.from));
         const kbps = edgeTraffic?.totalKbps ?? (hostName ? (trafficState.byHost.get(hostName)?.totalKbps || 0) : 0);
         const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
         const dotCol = m.state === 'warn' ? pal.arrWarn : pal.flowGood;
-        flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"><circle class="flow-dot" r="2.6" fill="${dotCol}" style="color:${dotCol}"><animateMotion dur="${dur}" repeatCount="indefinite" path="${geom.d}"/></circle></g>`;
+        flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"${activeFlow ? '' : ' style="display:none"'}><circle class="flow-dot" r="2.6" fill="${dotCol}" style="color:${dotCol}"><animateMotion dur="${dur}" repeatCount="indefinite" path="${geom.d}"/></circle></g>`;
       }
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
         <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
@@ -3073,7 +3112,8 @@
     const unavailable = historyPhase === 'loading' ? '正在统计' : historyPhase === 'error' && !histories.get(range) ? '统计暂不可用' : '暂无有效采样';
     const failPct = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
     const lossPct = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
-    const failDesc = st.totals.probes ? `失败 ${st.totals.failures} / ${st.totals.probes} 次` : unavailable;
+    const failCntStr = st.totals.failures > 0 && Math.round(st.totals.failures) === 0 ? '<1' : String(Math.round(st.totals.failures));
+    const failDesc = st.totals.probes ? `失败 ${failCntStr} / ${Math.round(st.totals.probes)} 桶` : unavailable;
     const lossDesc = st.totals.sent ? `未回 ${Math.round(st.totals.lost)} / ${Math.round(st.totals.sent)} 包` : unavailable;
     const probeText = PROBE_LABELS[st.probe] || '—';
     const th = st.thresholds || {warn: THRESHOLDS.rtt.warn, bad: THRESHOLDS.rtt.bad, base: null, mode: 'default'};
@@ -3336,14 +3376,14 @@
   function bindDetailChartEvents() { bindChartScrub(byId('detail-plot'), byId('detail-canvas'), detailChartState, drawDetailChart); }
   function bindTrafficChartEvents() { bindChartScrub(byId('traffic-plot'), byId('traffic-canvas'), trafficChartState, drawTrafficChart); }
   const probeMgr = {
-    token: sessionStorage.getItem(TOKEN_KEY) || '',
+    token: (() => { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } })(),
     status: 'idle', msg: '', agents: [], probes: [], confirmDel: null
   };
 
   function maskHost(host) {
     const s = String(host || '').trim();
-    const m = s.match(/^(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}$/);
-    return m ? `${m[1]}.*.*.*` : s.slice(0, 24);
+    if (!s) return '';
+    return '已脱敏';
   }
 
   async function connectProbeMgr(tokenOverride) {
@@ -3797,16 +3837,18 @@
     };
     if (shareUrl) shareUrl.onclick = () => {
       const base = location.href.split('#')[0];
-      const url = base + '#cfg=' + encodeConfigHash(config);
-      navigator.clipboard?.writeText(url).then(() => { pubMsg.textContent = '配置分享链接已复制到剪贴板。'; }, () => { pubMsg.textContent = url; });
+      const url = base + '#cfg=' + encodeConfigHash(sanitizeExportConfig(config));
+      navigator.clipboard?.writeText(url).then(() => { pubMsg.textContent = '配置分享链接已复制到剪贴板（已脱敏，只读预览）。'; }, () => { pubMsg.textContent = url; });
     };
     const cfgCopy = byId('cfg-copy'), cfgApply = byId('cfg-apply'), cfgReset = byId('cfg-reset'), cfgMsg = byId('cfg-msg');
     if (cfgCopy) cfgCopy.onclick = () => navigator.clipboard?.writeText(byId('cfg-json').value).then(() => { cfgMsg.textContent = '已复制到剪贴板。'; });
     if (cfgApply) cfgApply.onclick = () => {
       try {
         const parsed = JSON.parse(byId('cfg-json').value);
-        if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) throw new Error('缺少 nodes 或 edges 数组');
-        config = {version:2, settings:{...DEFAULT_CONFIG.settings, ...(parsed.settings || {})}, nodes:parsed.nodes, edges:parsed.edges};
+        const norm = normalizeConfig(parsed);
+        if (!norm) throw new Error('缺少有效的 nodes 或 edges 数组');
+        hashPreviewMode = false;
+        config = norm;
         saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
         byId('cfg-msg').textContent = '配置已导入并生效。';
       } catch (err) { cfgMsg.textContent = '导入失败：' + err.message; }
@@ -4264,7 +4306,10 @@
     if (!starts.length) starts = focusFilter?.nodeId ? [focusFilter.nodeId] : [edgeObjs[0].from];
     const byKey = new Map();
     const stateRank = {bad: 3, warn: 2, unknown: 1, good: 0};
+    let steps = 0;
+    const MAX_STEPS = 8000, MAX_ROUTES = 200;
     const dfs = (u, nodeIds, pathEdges, seen) => {
+      if (++steps > MAX_STEPS || byKey.size >= MAX_ROUTES) return;
       const nexts = (outMap.get(u) || []).filter(e => !seen.has(e.to));
       if (!nexts.length) {
         if (!pathEdges.length) return;

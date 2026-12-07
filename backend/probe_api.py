@@ -4,7 +4,7 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import hmac, http.client, ipaddress, json, os, re, socket, subprocess, sys, threading, time
+import hmac, http.client, ipaddress, json, os, queue, re, shlex, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
@@ -24,12 +24,12 @@ _ND_PARSED = urlparse(NETDATA_URL)
 _ND_HOST = _ND_PARSED.hostname or "127.0.0.1"
 _ND_PORT = _ND_PARSED.port or (443 if _ND_PARSED.scheme == "https" else 80)
 _ND_SCHEME = _ND_PARSED.scheme or "http"
-_ND_TLS = threading.local()
+_ND_POOL = queue.LifoQueue(maxsize=4)
 SSH_TIMEOUT = int(os.environ.get("SSH_TIMEOUT", "60"))
 ALLOWED_PUBLIC_CONTEXTS = {"portcheck.status|portcheck.latency|ping.host_packets", "ping.host_rtt", "tunnel.traffic"}
 ALLOWED_ADMIN_CONTEXTS = set()
-PORTCHECK_SCRUB_RE = re.compile(r"(portcheck_[A-Za-z0-9_-]+\.port_)\d{1,5}(_(?:status|connection_latency))")
-PING_SCRUB_RE = re.compile(r"(ping_[A-Za-z0-9_-]+\.(?:host_packets|host_rtt)_)[A-Za-z0-9_.-]+")
+PORTCHECK_SCRUB_RE = re.compile(r"(portcheck_[^\s,\"@]+?\.port_)\d{1,5}(_(?:status|connection_latency))")
+PING_SCRUB_RE = re.compile(r"(ping_[^\s,\"@]+?\.(?:host_packets|host_rtt)_)[^\s,\"@]+")
 
 KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
@@ -37,20 +37,27 @@ START_MARK = "# --- NETDATA-TOPO-MANAGED-START ---"
 END_MARK = "# --- NETDATA-TOPO-MANAGED-END ---"
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 LOCK = threading.Lock()
+SYNC_LOCK = threading.Lock()
 
 
 def load_json(path: Path, default):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
 
-def save_json(path: Path, obj):
+def save_json(path: Path, obj, mode: int = 0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, mode)
+    except OSError:
+        pass
     tmp.replace(path)
 
 
 def is_forbidden_ip(ip) -> bool:
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         return True
     if ip.version == 4 and ip in CGNAT_NET:
@@ -115,7 +122,7 @@ def render_portcheck_block(probes: list) -> str:
             continue
         lines += [
             f"  - name: {p['key']}",
-            f"    host: {p['host']}",
+            f'    host: "{p["host"]}"',
             f"    ports: [{p['port']}]",
             "    timeout: 2",
             "    update_every: 5",
@@ -131,8 +138,8 @@ def render_ping_block(probes: list) -> str:
             continue
         lines += [
             f"  - name: {p['key']}",
-            f"    hosts:",
-            f"      - {p['host']}",
+            "    hosts:",
+            f'      - "{p["host"]}"',
             "    packets: 5",
             "    interval: 200ms",
             "    update_every: 5",
@@ -147,16 +154,55 @@ def unmanaged_job_names(text: str) -> set:
     return set(re.findall(r"(?m)^\s*-\s*name\s*:\s*['\"]?([a-zA-Z0-9_.-]+)['\"]?", stripped))
 
 
+def _reindent_block(block: str, indent: int) -> str:
+    if indent == 2:
+        return block
+    out = []
+    for line in block.splitlines():
+        if line in (START_MARK, END_MARK):
+            out.append(line)
+        elif line.startswith("  "):
+            out.append((" " * indent) + line[2:])
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def merge_yaml(existing: str, block: str) -> str:
     pat = re.compile(re.escape(START_MARK) + r"[\s\S]*?" + re.escape(END_MARK))
     if pat.search(existing):
-        return pat.sub(lambda _: block, existing).rstrip() + "\n"
+        # Preserve indentation style of existing unmanaged items if present
+        stripped = pat.sub("", existing)
+        m_item = re.search(r"(?m)^( *)- ", stripped)
+        ind = len(m_item.group(1)) if m_item else 2
+        return pat.sub(lambda _: _reindent_block(block, ind), existing).rstrip() + "\n"
     base = existing.rstrip()
     if not base:
         return "jobs:\n" + block + "\n"
-    if not re.search(r"(?m)^jobs\s*:", base):
+    lines = base.splitlines()
+    jobs_idx = next((i for i, l in enumerate(lines) if re.match(r"^jobs\s*:", l)), None)
+    if jobs_idx is None:
         return base + "\n\njobs:\n" + block + "\n"
-    return base + "\n" + block + "\n"
+    # Replace inline `jobs: []` with block form
+    if re.match(r"^jobs\s*:\s*\[\s*\]\s*(?:#.*)?$", lines[jobs_idx]):
+        lines[jobs_idx] = "jobs:"
+        insert_at = jobs_idx + 1
+        return "\n".join(lines[:insert_at] + [block] + lines[insert_at:]).rstrip() + "\n"
+    # Find end of jobs: section (stop before next top-level key like `update_every:`) & detect indent
+    insert_at = len(lines)
+    detected_indent = None
+    for i in range(jobs_idx + 1, len(lines)):
+        ln = lines[i]
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        if re.match(r"^[A-Za-z0-9_.-]+\s*:", ln):
+            insert_at = i
+            break
+        m_li = re.match(r"^( *)-\s", ln)
+        if m_li and detected_indent is None:
+            detected_indent = len(m_li.group(1))
+    ind = 2 if detected_indent is None else detected_indent
+    return "\n".join(lines[:insert_at] + [_reindent_block(block, ind)] + lines[insert_at:]).rstrip() + "\n"
 
 
 def ssh_cmd(agent: dict) -> list:
@@ -165,7 +211,7 @@ def ssh_cmd(agent: dict) -> list:
         cmd += ["-p", str(agent["ssh_port"])]
     if agent.get("ssh_key"):
         cmd += ["-i", str(agent["ssh_key"])]
-    cmd.append(agent["ssh"])
+    cmd += ["--", str(agent["ssh"])]
     return cmd
 
 
@@ -178,28 +224,37 @@ def sync_agent(agent: dict, all_probes: list, check_key: str = None):
     }
     is_local = agent.get("type", "local") == "local" or not agent.get("ssh")
     base = [] if is_local else ssh_cmd(agent)
+    reload_cmd = "pkill -HUP -f '[l]ight-probe-plugin.py' || pkill -x go.d.plugin || systemctl reload-or-restart netdata"
     existing_map = {}
     for path_str in files:
         if is_local:
             fp = Path(path_str)
             existing_map[path_str] = fp.read_text(encoding="utf-8") if fp.exists() else ""
         else:
-            r = subprocess.run(base + ["cat", path_str], capture_output=True, text=True, timeout=SSH_TIMEOUT)
+            r = subprocess.run(base + [f"cat -- {shlex.quote(path_str)}"], capture_output=True, text=True, timeout=SSH_TIMEOUT)
             existing_map[path_str] = r.stdout if r.returncode == 0 else ""
         if check_key and check_key in unmanaged_job_names(existing_map[path_str]):
             raise ValueError(f"Key '{check_key}' conflicts with an existing manual Netdata job")
     if is_local:
         Path(cfg_dir).mkdir(parents=True, exist_ok=True)
         for path_str, block in files.items():
-            Path(path_str).write_text(merge_yaml(existing_map[path_str], block), encoding="utf-8")
-        subprocess.run(["sh", "-c", "pkill -x go.d.plugin || systemctl reload-or-restart netdata"], check=False, timeout=30)
+            fp = Path(path_str)
+            if fp.exists():
+                Path(path_str + ".bak").write_text(existing_map[path_str], encoding="utf-8")
+            tmp = Path(path_str + ".tmp")
+            tmp.write_text(merge_yaml(existing_map[path_str], block), encoding="utf-8")
+            tmp.replace(fp)
+        subprocess.run(["sh", "-c", reload_cmd], check=False, timeout=30)
         return
+    q_dir = shlex.quote(cfg_dir)
     for path_str, block in files.items():
         merged = merge_yaml(existing_map[path_str], block)
-        w = subprocess.run(base + [f"mkdir -p {cfg_dir} && cat > {path_str}"], input=merged, text=True, capture_output=True, timeout=SSH_TIMEOUT)
+        q_p, q_tmp, q_bak = shlex.quote(path_str), shlex.quote(path_str + ".tmp"), shlex.quote(path_str + ".bak")
+        remote_write = f"mkdir -p {q_dir} && ([ -f {q_p} ] && cp -p {q_p} {q_bak} || true) && cat > {q_tmp} && mv -f {q_tmp} {q_p}"
+        w = subprocess.run(base + [remote_write], input=merged, text=True, capture_output=True, timeout=SSH_TIMEOUT)
         if w.returncode != 0:
             raise RuntimeError(f"SSH write failed ({agent['id']}:{path_str}): {w.stderr.strip()}")
-    subprocess.run(base + ["pkill -x go.d.plugin || systemctl reload-or-restart netdata"], check=False, timeout=SSH_TIMEOUT)
+    subprocess.run(base + [reload_cmd], check=False, timeout=SSH_TIMEOUT)
 def mask_host(h: str) -> str:
     return "已脱敏" if str(h or "").strip() else ""
 
@@ -238,27 +293,30 @@ def scrub_netdata_payload(data: dict) -> dict:
 
 
 def fetch_netdata_raw(query_str: str, timeout: int = 15) -> bytes:
-    """Fetch Netdata /api/v3/data over a thread-local persistent HTTP keep-alive connection."""
+    """Fetch Netdata /api/v3/data over a process-wide persistent HTTP keep-alive pool."""
     path = f"/api/v3/data?{query_str}"
     conn_cls = http.client.HTTPSConnection if _ND_SCHEME == "https" else http.client.HTTPConnection
     for attempt in range(2):
-        conn = getattr(_ND_TLS, "conn", None)
-        if conn is None:
+        try:
+            conn = _ND_POOL.get_nowait()
+        except queue.Empty:
             conn = conn_cls(_ND_HOST, _ND_PORT, timeout=timeout)
-            _ND_TLS.conn = conn
         try:
             conn.request("GET", path, headers={"Connection": "keep-alive"})
             resp = conn.getresponse()
             body = resp.read()
             if resp.status != 200:
                 raise RuntimeError(f"Netdata HTTP {resp.status}")
+            try:
+                _ND_POOL.put_nowait(conn)
+            except queue.Full:
+                conn.close()
             return body
         except Exception:
             try:
                 conn.close()
             except Exception:
                 pass
-            _ND_TLS.conn = None
             if attempt == 1:
                 raise
 
@@ -287,16 +345,37 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
     return json.dumps(scrub_netdata_payload(json.loads(text)), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+_SENSITIVE_TEXT_RE = re.compile(r"(\d{1,3}\.\d{1,3}|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:|[a-zA-Z0-9-]+\.[a-zA-Z]{2,}|\*)")
+_NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
+_EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs")
+_SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag")
+
+
 def sanitize_public_topology(topo):
     if not isinstance(topo, dict):
-        return topo
-    out = json.loads(json.dumps(topo))
-    for n in out.get("nodes", []):
-        if isinstance(n, dict) and isinstance(n.get("subtitle"), str) and ("." in n["subtitle"] or "*" in n["subtitle"]):
-            n["subtitle"] = ""
-    for e in out.get("edges", []):
-        if isinstance(e, dict) and isinstance(e.get("ipMask"), str) and "." in e["ipMask"]:
-            e["ipMask"] = "已脱敏"
+        return None
+    nodes, edges = [], []
+    for n in (topo.get("nodes") or [])[:64]:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str):
+            continue
+        cn = {k: n[k] for k in _NODE_KEYS if k in n}
+        sub = cn.get("subtitle")
+        if isinstance(sub, str) and _SENSITIVE_TEXT_RE.search(sub):
+            cn["subtitle"] = ""
+        nodes.append(cn)
+    for e in (topo.get("edges") or [])[:128]:
+        if not isinstance(e, dict) or not isinstance(e.get("from"), str) or not isinstance(e.get("to"), str):
+            continue
+        ce = {k: e[k] for k in _EDGE_KEYS if k in e}
+        im = ce.get("ipMask")
+        if isinstance(im, str) and _SENSITIVE_TEXT_RE.search(im):
+            ce["ipMask"] = "已脱敏"
+        edges.append(ce)
+    settings = topo.get("settings")
+    clean_settings = {k: settings[k] for k in _SETTING_KEYS if k in settings} if isinstance(settings, dict) else {}
+    out = {"version": 2, "nodes": nodes, "edges": edges, "settings": clean_settings}
+    if isinstance(topo.get("hiddenProbes"), list):
+        out["hiddenProbes"] = [str(x)[:64] for x in topo["hiddenProbes"][:128] if isinstance(x, str)]
     return out
 
 
@@ -323,6 +402,9 @@ def _query_traffic_sum(after_ts: int, before_ts: int):
     labels = d.get("result", {}).get("labels", [])
     rows = d.get("result", {}).get("data", [])
     delta = {}
+    db = d.get("db") or {}
+    view = d.get("view") or {}
+    db_ue = max(1, int(db.get("update_every") or 1))
     for ci, lbl in enumerate(labels):
         if ci == 0 or not isinstance(lbl, str) or "@" not in lbl:
             continue
@@ -337,13 +419,11 @@ def _query_traffic_sum(after_ts: int, before_ts: int):
         for r in rows:
             cell = r[ci] if ci < len(r) else None
             v = cell[0] if isinstance(cell, list) else cell
-            if isinstance(v, (int, float)):
-                s += abs(v) * 125.0
+            if isinstance(v, (int, float)) and v > 0:
+                s += v * 125.0 * db_ue
         if s > 0:
             rec = delta.setdefault(key, {"in": 0.0, "out": 0.0})
             rec[dim] += s
-    db = d.get("db") or {}
-    view = d.get("view") or {}
     return int(db.get("first_entry") or 0), int(view.get("before") or before_ts), delta
 
 
@@ -351,19 +431,26 @@ def sync_traffic_totals():
     global _TRAFFIC_MEM
     now_end = int(time.time()) - 5
     with TRAFFIC_LOCK:
+        st_snap = _TRAFFIC_MEM if _TRAFFIC_MEM is not None else load_json(TRAFFIC_FILE, None)
+        last_ts = int(st_snap.get("lastTs") or 0) if isinstance(st_snap, dict) and isinstance(st_snap.get("byTunnel"), dict) else None
+    if last_ts is None:
+        fe, _, _ = _query_traffic_sum(now_end - 60, now_end)
+        seed_start = fe if fe and fe < now_end else (now_end - 60)
+        _, end_ts, delta = _query_traffic_sum(seed_start, now_end)
+        is_seed = True
+    else:
+        if now_end <= last_ts:
+            return st_snap
+        _, end_ts, delta = _query_traffic_sum(last_ts + 1, now_end)
+        seed_start = last_ts
+        is_seed = False
+    with TRAFFIC_LOCK:
         st = _TRAFFIC_MEM if _TRAFFIC_MEM is not None else load_json(TRAFFIC_FILE, None)
-        if not isinstance(st, dict) or not isinstance(st.get("byTunnel"), dict):
-            # First run: seed from earliest Netdata dbengine entry
-            fe, _, _ = _query_traffic_sum(now_end - 60, now_end)
-            seed_start = fe if fe and fe < now_end else (now_end - 60)
-            _, end_ts, delta = _query_traffic_sum(seed_start, now_end)
+        if is_seed or not isinstance(st, dict) or not isinstance(st.get("byTunnel"), dict):
             st = {"sinceTs": seed_start, "lastTs": end_ts, "byTunnel": {}}
         else:
-            last_ts = int(st.get("lastTs") or 0)
-            if now_end <= last_ts:
-                _TRAFFIC_MEM = st
-                return st
-            _, end_ts, delta = _query_traffic_sum(last_ts + 1, now_end)
+            if int(st.get("lastTs") or 0) != last_ts:
+                return st  # reset occurred concurrently
             st["lastTs"] = max(last_ts, end_ts)
         by_t = st["byTunnel"]
         for k, d in delta.items():
@@ -410,6 +497,8 @@ def _traffic_bg_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, fmt, *args):
         # Skip noisy 200 logs on high-frequency read endpoints; always log errors & admin ops
         if len(args) >= 2 and str(args[1]) == "200" and str(args[0]).startswith(("GET /api/v3/data", "GET /api/probes/meta")):
@@ -429,7 +518,9 @@ class Handler(BaseHTTPRequestHandler):
         if not ADMIN_TOKEN:
             self.send_json(500, {"ok": False, "error": "ADMIN_TOKEN not configured"})
             return False
-        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {ADMIN_TOKEN}"):
+        got = (self.headers.get("Authorization") or "").encode("utf-8", "replace")
+        exp = f"Bearer {ADMIN_TOKEN}".encode("utf-8")
+        if not hmac.compare_digest(got, exp):
             self.send_json(401, {"ok": False, "error": "Unauthorized"})
             return False
         return True
@@ -447,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
             points = int((qs.get("points") or ["300"])[0])
         except ValueError:
             return self.send_json(400, {"ok": False, "error": "Invalid range"})
-        if after == -86400 and contexts == "tunnel.traffic" and points == 3:
+        if after == -86400 and contexts == "tunnel.traffic" and points in {3, 144, 288}:
             pass
         elif after not in {-30, -60, -300, -1800, -3600, -21600} or points not in {3, 30, 60, 90, 120, 300, 360, 720, 4320}:
             return self.send_json(403, {"ok": False, "error": "Range not allowed"})
@@ -462,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
         if tier not in {"0", "1", "2"}:
             tier = "0"
         options = (qs.get("options") or ["minify"])[0]
-        if options not in {"minify", ""}:
+        if options not in {"minify", "unaligned|minify", ""}:
             options = "minify"
         clean_params = {
             "contexts": contexts, "after": str(after), "points": str(points),
@@ -515,8 +606,18 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if not self.check_auth():
             return
-        length = min(65536, int(self.headers.get("Content-Length", "0") or "0"))
-        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+        try:
+            raw_len = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return self.send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+        if raw_len < 0 or raw_len > 65536:
+            return self.send_json(413 if raw_len > 65536 else 400, {"ok": False, "error": "Invalid body length"})
+        try:
+            body = json.loads(self.rfile.read(raw_len).decode("utf-8") or "{}") if raw_len else {}
+        except Exception:
+            return self.send_json(400, {"ok": False, "error": "Invalid JSON body"})
+        if not isinstance(body, dict):
+            return self.send_json(400, {"ok": False, "error": "JSON object expected"})
         if path == "/api/probes/traffic/reset":
             global _TRAFFIC_MEM
             now_ts = int(time.time())
@@ -525,19 +626,20 @@ class Handler(BaseHTTPRequestHandler):
                 save_json(TRAFFIC_FILE, _TRAFFIC_MEM)
             return self.send_json(200, {"ok": True, "reset": True, "sinceTs": now_ts})
         if path == "/api/probes/topology":
-            # Admin-only: persist frontend topology (node names / notes / layout) for all visitors
-            if not isinstance(body, dict) or not isinstance(body.get("nodes"), list) or not isinstance(body.get("edges"), list):
+            if not isinstance(body.get("nodes"), list) or not isinstance(body.get("edges"), list):
                 return self.send_json(400, {"ok": False, "error": "Invalid topology"})
             if len(body["nodes"]) > 64 or len(body["edges"]) > 128:
                 return self.send_json(400, {"ok": False, "error": "Too many nodes or edges"})
+            clean = sanitize_public_topology(body)
             with LOCK:
-                save_json(TOPO_FILE, body)
+                save_json(TOPO_FILE, clean)
             return self.send_json(200, {"ok": True, "saved": True})
         if path == "/api/probes/sync":
             target = body.get("agent")
             try:
-                with LOCK:
-                    agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                with SYNC_LOCK:
+                    with LOCK:
+                        agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
                     chosen = [a for a in agents if not target or a["id"] == target]
                     for a in chosen:
                         sync_agent(a, probes)
@@ -547,13 +649,15 @@ class Handler(BaseHTTPRequestHandler):
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})
         try:
-            with LOCK:
-                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+            with SYNC_LOCK:
+                with LOCK:
+                    agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
                 probe = validate_probe(body, agents)
-                probes = [p for p in probes if p["key"] != probe["key"]] + [probe]
+                new_probes = [p for p in probes if p["key"] != probe["key"]] + [probe]
                 agent = next(a for a in agents if a["id"] == probe["agent"])
-                sync_agent(agent, probes, check_key=probe["key"])
-                save_json(PROBES_FILE, probes)
+                sync_agent(agent, new_probes, check_key=probe["key"])
+                with LOCK:
+                    save_json(PROBES_FILE, new_probes)
             self.send_json(200, {"ok": True, "probe": probe})
         except ValueError as err:
             self.send_json(400, {"ok": False, "error": str(err)})
@@ -575,16 +679,18 @@ class Handler(BaseHTTPRequestHandler):
         if not KEY_RE.match(key):
             return self.send_json(400, {"ok": False, "error": "Invalid key"})
         try:
-            with LOCK:
-                agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+            with SYNC_LOCK:
+                with LOCK:
+                    agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
                 old = next((p for p in probes if p["key"] == key), None)
                 if not old:
                     return self.send_json(404, {"ok": False, "error": "Probe not found"})
-                probes = [p for p in probes if p["key"] != key]
+                new_probes = [p for p in probes if p["key"] != key]
                 agent = next((a for a in agents if a["id"] == old["agent"]), None)
                 if agent:
-                    sync_agent(agent, probes)
-                save_json(PROBES_FILE, probes)
+                    sync_agent(agent, new_probes)
+                with LOCK:
+                    save_json(PROBES_FILE, new_probes)
             self.send_json(200, {"ok": True, "deleted": key})
         except Exception as err:
             self.send_json(500, {"ok": False, "error": str(err)})

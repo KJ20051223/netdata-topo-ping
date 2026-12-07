@@ -132,6 +132,8 @@ function buildTrafficJson(seconds) {
   };
 }
 
+let demoTopology = null;
+
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/api/v3/data') {
@@ -142,7 +144,7 @@ http.createServer((req, res) => {
   }
   if (url.pathname === '/api/probes/meta') {
     res.writeHead(200, {'Content-Type':'application/json'});
-    return res.end(JSON.stringify({ok:true, agents:AGENTS, probes:[]}));
+    return res.end(JSON.stringify({ok:true, agents:AGENTS, probes:activeProbes.map(p => ({...p, ipMask:'已脱敏'})), topology:demoTopology}));
   }
   if (url.pathname === '/api/probes' || url.pathname.startsWith('/api/probes/')) {
     if (req.headers.authorization !== 'Bearer ' + ADMIN_TOKEN) {
@@ -151,16 +153,42 @@ http.createServer((req, res) => {
     }
     if (req.method === 'GET') return res.writeHead(200, {'Content-Type':'application/json'}), res.end(JSON.stringify({ok:true, agents:AGENTS, probes:activeProbes}));
     if (req.method === 'POST') {
-      let body = ''; req.on('data', c => body += c);
+      let body = '', tooBig = false;
+      req.on('data', c => { if (body.length + c.length > 65536) { tooBig = true; return; } body += c; });
       return req.on('end', () => {
-        const p = JSON.parse(body || '{}');
-        const created = {key:p.key, agent:p.agent || 'entry-b', mode:p.mode || 'tcp_only', host:p.host, port:p.port || null, name:p.name || p.host, role:p.role || 'user', flag:p.flag || 'CN', rtt:15.4};
+        if (tooBig) { res.writeHead(413, {'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:false, error:'Body too large'})); }
+        let p;
+        try { p = JSON.parse(body || '{}'); } catch { res.writeHead(400, {'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:false, error:'Invalid JSON'})); }
+        if (url.pathname === '/api/probes/topology') {
+          if (!p || !Array.isArray(p.nodes) || !Array.isArray(p.edges)) { res.writeHead(400, {'Content-Type':'application/json'}); return res.end(JSON.stringify({ok:false, error:'Invalid topology'})); }
+          demoTopology = p;
+          res.writeHead(200, {'Content-Type':'application/json'});
+          return res.end(JSON.stringify({ok:true, saved:true}));
+        }
+        if (url.pathname === '/api/probes/sync') {
+          res.writeHead(200, {'Content-Type':'application/json'});
+          return res.end(JSON.stringify({ok:true, synced:AGENTS.map(a => a.id)}));
+        }
+        if (url.pathname === '/api/probes/traffic/reset') {
+          res.writeHead(200, {'Content-Type':'application/json'});
+          return res.end(JSON.stringify({ok:true, reset:true}));
+        }
+        if (url.pathname !== '/api/probes' || typeof p?.key !== 'string' || !p.key.trim()) {
+          res.writeHead(400, {'Content-Type':'application/json'});
+          return res.end(JSON.stringify({ok:false, error:'Missing probe key'}));
+        }
+        const created = {key:p.key.trim(), agent:p.agent || 'entry-b', mode:p.mode || 'tcp_only', host:p.host || '', port:p.port || null, name:p.name || p.host || p.key, role:p.role || 'user', flag:p.flag || 'CN', rtt:15.4};
         activeProbes = [...activeProbes.filter(x => x.key !== created.key), created];
         res.writeHead(200, {'Content-Type':'application/json'});
         res.end(JSON.stringify({ok:true, probe:created}));
       });
     }
     if (req.method === 'DELETE') {
+      if (url.pathname === '/api/probes/topology') {
+        demoTopology = null;
+        res.writeHead(200, {'Content-Type':'application/json'});
+        return res.end(JSON.stringify({ok:true, reset:true}));
+      }
       const delKey = decodeURIComponent(url.pathname.slice('/api/probes/'.length));
       activeProbes = activeProbes.filter(x => x.key !== delKey);
       res.writeHead(200, {'Content-Type':'application/json'});

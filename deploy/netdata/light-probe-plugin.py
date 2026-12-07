@@ -1,33 +1,59 @@
 #!/usr/bin/env python3
 """Ultra-lightweight zero-fork Netdata external plugin replacing heavy go.d.plugin
-for portcheck (TCP) and ping (unprivileged SOCK_DGRAM ICMP).
+for portcheck (TCP IPv4/IPv6) and ping (unprivileged SOCK_DGRAM ICMPv4/ICMPv6).
 
-Install on a low-RAM/1-vCPU Netdata parent (e.g. 512 MiB VPS):
+Prerequisites for unprivileged ICMP on Linux (Ubuntu/Debian):
+  sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
+Install:
   cp light-probe-plugin.py /usr/local/bin/light-probe-plugin.py
   chmod 755 /usr/local/bin/light-probe-plugin.py
   printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/bin/light-probe-plugin.py "$@"\n' \
     > /usr/libexec/netdata/plugins.d/light_probe.plugin
   chown root:netdata /usr/libexec/netdata/plugins.d/light_probe.plugin
   chmod 750 /usr/libexec/netdata/plugins.d/light_probe.plugin
-  # Then set `go.d = no` and `light_probe = yes` in /etc/netdata/netdata.conf.
+  # In /etc/netdata/netdata.conf set: go.d = no, light_probe = yes
+  # Reload config without restarting Netdata: pkill -HUP -f light-probe-plugin.py
 """
-import os, re, select, signal, socket, struct, sys, time
+import ipaddress, os, re, select, signal, socket, struct, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 UPDATE_EVERY = max(1, int(sys.argv[1])) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
 PORTCHECK_CONF = os.environ.get("PORTCHECK_CONF", "/etc/netdata/go.d/portcheck.conf")
 PING_CONF = os.environ.get("PING_CONF", "/etc/netdata/go.d/ping.conf")
+BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE_IPS", "0") == "1"
 DNS_TTL = 60.0
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
-running = True
+running, reload_flag = True, False
+_stdout_lock = threading.Lock()
+_perm_warned = False
+
 def _stop(_sig, _frame):
     global running
     running = False
+
+def _reload(_sig, _frame):
+    global reload_flag
+    reload_flag = True
+
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
+if hasattr(signal, "SIGHUP"):
+    signal.signal(signal.SIGHUP, _reload)
 
 def sanitize_id(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_")
+
+def parse_duration_sec(val: str, default: float) -> float:
+    s = str(val or "").strip().lower()
+    if s.endswith("ms"):
+        try: return max(0.0, float(s[:-2]) / 1000.0)
+        except Exception: return default
+    if s.endswith("s"):
+        s = s[:-1]
+    try: return max(0.0, float(s))
+    except Exception: return default
 
 def parse_simple_yaml_jobs(path: str):
     if not os.path.exists(path):
@@ -42,7 +68,7 @@ def parse_simple_yaml_jobs(path: str):
             if stripped.startswith("- name:"):
                 if cur:
                     jobs.append(cur)
-                cur = {"name": stripped.split(":", 1)[1].strip().strip("'\""), "hosts": [], "ports": [], "timeout": 1.0, "packets": 1, "update_every": UPDATE_EVERY}
+                cur = {"name": stripped.split(":", 1)[1].strip().strip("'\""), "hosts": [], "ports": [], "timeout": 2.0, "packets": 1, "interval": 0.1, "update_every": UPDATE_EVERY}
                 in_hosts_list = False
                 continue
             if cur is None:
@@ -65,11 +91,12 @@ def parse_simple_yaml_jobs(path: str):
                 elif k == "ports":
                     cur["ports"] = [int(x.strip()) for x in v.strip("[]").split(",") if x.strip().isdigit()]
                 elif k == "timeout":
-                    try: cur["timeout"] = max(0.3, min(5.0, float(v)))
-                    except Exception: pass
+                    cur["timeout"] = max(0.3, min(5.0, parse_duration_sec(v, 2.0)))
                 elif k == "packets":
-                    try: cur["packets"] = max(1, min(5, int(v)))
+                    try: cur["packets"] = max(1, min(10, int(v)))
                     except Exception: pass
+                elif k == "interval":
+                    cur["interval"] = min(1.0, parse_duration_sec(v, 0.1))
                 elif k == "update_every":
                     try: cur["update_every"] = max(1, int(v))
                     except Exception: pass
@@ -78,27 +105,48 @@ def parse_simple_yaml_jobs(path: str):
     return jobs
 
 _dns_cache = {}
-def resolve_ipv4(host: str):
-    now = time.monotonic()
-    ent = _dns_cache.get(host)
-    if ent and now - ent[1] < DNS_TTL:
-        return ent[0]
+_dns_lock = threading.Lock()
+
+def _is_blocked_ip(addr: str) -> bool:
+    if not BLOCK_PRIVATE:
+        return False
     try:
-        ip = socket.gethostbyname(host)
-        _dns_cache[host] = (ip, now)
-        return ip
+        ip = ipaddress.ip_address(addr)
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved or (ip.version == 4 and ip in CGNAT_NET))
+    except ValueError:
+        return True
+
+def resolve_target(host: str):
+    now = time.monotonic()
+    with _dns_lock:
+        ent = _dns_cache.get(host)
+        if ent and now - ent[2] < DNS_TTL:
+            return ent[0], ent[1]
+    try:
+        infos = socket.getaddrinfo(host, None, 0, socket.SOCK_STREAM)
+        # Prefer IPv4 if both exist, else IPv6
+        infos.sort(key=lambda x: 0 if x[0] == socket.AF_INET else 1)
+        for fam, _, _, _, sockaddr in infos:
+            addr = sockaddr[0]
+            if not _is_blocked_ip(addr):
+                with _dns_lock:
+                    _dns_cache[host] = (fam, addr, now)
+                return fam, addr
     except Exception:
-        return ent[0] if ent else None
+        pass
+    return (ent[0], ent[1]) if ent else (None, None)
 
 def tcp_probe(host: str, port: int, timeout: float):
-    ip = resolve_ipv4(host)
+    fam, ip = resolve_target(host)
     if not ip:
         return "failed", None
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s = socket.socket(fam, socket.SOCK_STREAM)
     s.settimeout(timeout)
     t0 = time.perf_counter()
     try:
-        s.connect((ip, port))
+        s.connect((ip, port) if fam == socket.AF_INET else (ip, port, 0, 0))
         return "success", (time.perf_counter() - t0) * 1000.0
     except socket.timeout:
         return "timeout", None
@@ -108,19 +156,25 @@ def tcp_probe(host: str, port: int, timeout: float):
         try: s.close()
         except Exception: pass
 
-def icmp_probe(host: str, count: int, timeout: float, seq_base: int):
-    ip = resolve_ipv4(host)
+def icmp_probe(host: str, count: int, timeout: float, interval: float, seq_base: int):
+    global _perm_warned
+    fam, ip = resolve_target(host)
     if not ip:
         return count, 0, []
+    is_v6 = (fam == socket.AF_INET6)
+    proto = socket.IPPROTO_ICMPV6 if is_v6 else socket.IPPROTO_ICMP
+    req_type, rep_type = (128, 129) if is_v6 else (8, 0)
     rtts, sent, s = [], 0, None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+        s = socket.socket(fam, socket.SOCK_DGRAM, proto)
         s.setblocking(False)
         for i in range(count):
+            if i > 0 and interval > 0:
+                time.sleep(interval)
             seq = (seq_base + i) & 0xFFFF
-            pkt = struct.pack("!BBHHH", 8, 0, 0, 0, seq) + b"ndlightprobe"
+            pkt = struct.pack("!BBHHH", req_type, 0, 0, 0, seq) + b"ndlightprobe"
             t0 = time.perf_counter()
-            s.sendto(pkt, (ip, 0))
+            s.sendto(pkt, (ip, 0, 0, 0) if is_v6 else (ip, 0))
             sent += 1
             deadline = t0 + timeout
             while True:
@@ -133,9 +187,13 @@ def icmp_probe(host: str, count: int, timeout: float, seq_base: int):
                 data, _ = s.recvfrom(512)
                 if len(data) >= 8:
                     typ, _c, _ck, _id, rseq = struct.unpack("!BBHHH", data[:8])
-                    if typ == 0 and rseq == seq:
+                    if typ == rep_type and rseq == seq:
                         rtts.append((time.perf_counter() - t0) * 1000.0)
                         break
+    except PermissionError:
+        if not _perm_warned:
+            _perm_warned = True
+            sys.stderr.write("light_probe: SOCK_DGRAM ICMP denied; run: sysctl -w net.ipv4.ping_group_range='0 2147483647'\n")
     except Exception:
         pass
     finally:
@@ -144,90 +202,129 @@ def icmp_probe(host: str, count: int, timeout: float, seq_base: int):
             except Exception: pass
     return sent, len(rtts), rtts
 
-def emit_charts(pc_jobs, ping_jobs):
+def _write_lines(lines):
+    if not lines:
+        return True
+    try:
+        with _stdout_lock:
+            sys.stdout.write("\n".join(lines) + "\n")
+            sys.stdout.flush()
+        return True
+    except BrokenPipeError:
+        return False
+
+def emit_charts(pc_jobs, ping_jobs, emitted):
     out = []
     for j in pc_jobs:
         name, ue = j["name"], j["update_every"]
         for port in j["ports"]:
-            out.append(f"CHART portcheck_{name}.port_{port}_status '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}")
-            out.append("DIMENSION success success absolute 1 1")
-            out.append("DIMENSION failed failed absolute 1 1")
-            out.append("DIMENSION timeout timeout absolute 1 1")
-            out.append(f"CHART portcheck_{name}.port_{port}_connection_latency '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}")
-            out.append("DIMENSION time time absolute 1 1000")
+            cid = f"portcheck_{name}.port_{port}_status"
+            if cid in emitted:
+                continue
+            emitted.add(cid)
+            out += [
+                f"CHART {cid} '' 'TCP Check Status' 'boolean' 'status' 'portcheck.status' line 70000 {ue}",
+                "DIMENSION success success absolute 1 1",
+                "DIMENSION failed failed absolute 1 1",
+                "DIMENSION timeout timeout absolute 1 1",
+                f"CHART portcheck_{name}.port_{port}_connection_latency '' 'TCP Connection Latency' 'ms' 'latency' 'portcheck.latency' line 70001 {ue}",
+                "DIMENSION time time absolute 1 1000",
+            ]
     for j in ping_jobs:
         name, ue = j["name"], j["update_every"]
         for host in j["hosts"]:
             hid = sanitize_id(host)
-            out.append(f"CHART ping_{name}.host_packets_{hid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}")
-            out.append("DIMENSION received received absolute 1 1")
-            out.append("DIMENSION sent sent absolute 1 1")
-            out.append(f"CHART ping_{name}.host_rtt_{hid} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}")
-            out.append("DIMENSION min min absolute 1 1000")
-            out.append("DIMENSION max max absolute 1 1000")
-            out.append("DIMENSION avg avg absolute 1 1000")
-    sys.stdout.write("\n".join(out) + "\n")
-    sys.stdout.flush()
+            cid = f"ping_{name}.host_packets_{hid}"
+            if cid in emitted:
+                continue
+            emitted.add(cid)
+            out += [
+                f"CHART {cid} '' 'Ping Packets' 'packets' 'packets' 'ping.host_packets' line 70010 {ue}",
+                "DIMENSION received received absolute 1 1",
+                "DIMENSION sent sent absolute 1 1",
+                f"CHART ping_{name}.host_rtt_{hid} '' 'Ping RTT' 'milliseconds' 'rtt' 'ping.host_rtt' area 70011 {ue}",
+                "DIMENSION min min absolute 1 1000",
+                "DIMENSION max max absolute 1 1000",
+                "DIMENSION avg avg absolute 1 1000",
+            ]
+    return _write_lines(out)
+
+def _run_pc(name, port, host, timeout, inflight, key):
+    try:
+        st, dt_ms = tcp_probe(host, port, timeout)
+        lines = [
+            f"BEGIN portcheck_{name}.port_{port}_status",
+            f"SET success = {1 if st == 'success' else 0}",
+            f"SET failed = {1 if st == 'failed' else 0}",
+            f"SET timeout = {1 if st == 'timeout' else 0}",
+            "END",
+        ]
+        if dt_ms is not None:
+            lines += [f"BEGIN portcheck_{name}.port_{port}_connection_latency", f"SET time = {int(round(dt_ms * 1000))}", "END"]
+        _write_lines(lines)
+    finally:
+        inflight.discard(key)
+
+def _run_ping(name, host, hid, cnt, timeout, interval, seq, inflight, key):
+    try:
+        sent, rcv, rtts = icmp_probe(host, cnt, timeout, interval, seq)
+        lines = [f"BEGIN ping_{name}.host_packets_{hid}", f"SET received = {rcv}", f"SET sent = {sent}", "END"]
+        if rtts:
+            lines += [
+                f"BEGIN ping_{name}.host_rtt_{hid}",
+                f"SET min = {int(round(min(rtts) * 1000))}",
+                f"SET max = {int(round(max(rtts) * 1000))}",
+                f"SET avg = {int(round((sum(rtts) / len(rtts)) * 1000))}",
+                "END",
+            ]
+        _write_lines(lines)
+    finally:
+        inflight.discard(key)
 
 def main():
-    pc_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF)
-    ping_jobs = parse_simple_yaml_jobs(PING_CONF)
-    if not pc_jobs and not ping_jobs:
-        sys.stderr.write("light_probe: no jobs found, exiting\n")
-        sys.exit(0)
-    emit_charts(pc_jobs, ping_jobs)
-    pool = ThreadPoolExecutor(max_workers=max(2, min(8, len(pc_jobs) + len(ping_jobs))))
+    global reload_flag
+    emitted, inflight = set(), set()
+    pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
+    emit_charts(pc_jobs, ping_jobs, emitted)
+    pool = ThreadPoolExecutor(max_workers=8)
     seq, now = 1, time.monotonic()
     for j in pc_jobs + ping_jobs:
         j["next_run"] = now
     while running:
-        now = time.monotonic()
-        earliest = min(j["next_run"] for j in pc_jobs + ping_jobs)
-        if earliest > now:
-            time.sleep(min(earliest - now, 1.0))
+        if reload_flag:
+            reload_flag = False
+            pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
+            emit_charts(pc_jobs, ping_jobs, emitted)
+            now = time.monotonic()
+            for j in pc_jobs + ping_jobs:
+                j["next_run"] = now
+        all_jobs = pc_jobs + ping_jobs
+        if not all_jobs:
+            time.sleep(1.0)
             continue
-        futs_pc, futs_ping = [], []
+        now = time.monotonic()
+        earliest = min(j["next_run"] for j in all_jobs)
+        if earliest > now:
+            time.sleep(min(earliest - now, 0.5))
+            continue
         for j in pc_jobs:
             if j["next_run"] <= now + 0.05:
                 j["next_run"] = now + j["update_every"]
                 for port in j["ports"]:
-                    futs_pc.append((j["name"], port, pool.submit(tcp_probe, j.get("host", ""), port, j["timeout"])))
+                    k = ("pc", j["name"], port)
+                    if k not in inflight:
+                        inflight.add(k)
+                        pool.submit(_run_pc, j["name"], port, j.get("host", ""), j["timeout"], inflight, k)
         for j in ping_jobs:
             if j["next_run"] <= now + 0.05:
                 j["next_run"] = now + j["update_every"]
                 for host in j["hosts"]:
-                    cnt = min(2, j.get("packets", 1))
-                    futs_ping.append((j["name"], sanitize_id(host), pool.submit(icmp_probe, host, cnt, min(0.8, j["timeout"]), seq)))
-                    seq = (seq + cnt) & 0x7FFF
-        lines = []
-        for name, port, fut in futs_pc:
-            st, dt_ms = fut.result()
-            lines.append(f"BEGIN portcheck_{name}.port_{port}_status")
-            lines.append(f"SET success = {1 if st == 'success' else 0}")
-            lines.append(f"SET failed = {1 if st == 'failed' else 0}")
-            lines.append(f"SET timeout = {1 if st == 'timeout' else 0}")
-            lines.append("END")
-            if dt_ms is not None:
-                lines.append(f"BEGIN portcheck_{name}.port_{port}_connection_latency")
-                lines.append(f"SET time = {int(round(dt_ms * 1000))}")
-                lines.append("END")
-        for name, hid, fut in futs_ping:
-            sent, rcv, rtts = fut.result()
-            lines.append(f"BEGIN ping_{name}.host_packets_{hid}")
-            lines.append(f"SET received = {rcv}")
-            lines.append(f"SET sent = {sent}")
-            lines.append("END")
-            if rtts:
-                lines.append(f"BEGIN ping_{name}.host_rtt_{hid}")
-                lines.append(f"SET min = {int(round(min(rtts) * 1000))}")
-                lines.append(f"SET max = {int(round(max(rtts) * 1000))}")
-                lines.append(f"SET avg = {int(round((sum(rtts) / len(rtts)) * 1000))}")
-                lines.append("END")
-        try:
-            sys.stdout.write("\n".join(lines) + "\n")
-            sys.stdout.flush()
-        except BrokenPipeError:
-            break
+                    hid, k = sanitize_id(host), ("ping", j["name"], host)
+                    if k not in inflight:
+                        inflight.add(k)
+                        cnt = j.get("packets", 1)
+                        pool.submit(_run_ping, j["name"], host, hid, cnt, j["timeout"], j.get("interval", 0.1), seq, inflight, k)
+                        seq = (seq + cnt) & 0x7FFF
     pool.shutdown(wait=False)
 
 if __name__ == "__main__":

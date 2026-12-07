@@ -33,11 +33,12 @@ fi
 chmod 600 "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json"
 
 cat > "${APP_DIR}/env" <<EOF
-ADMIN_TOKEN=${TOKEN}
-TOPO_DATA_DIR=${DATA_DIR}
-LISTEN_HOST=127.0.0.1
-LISTEN_PORT=${PORT}
-SSH_TIMEOUT=60
+ADMIN_TOKEN="${TOKEN}"
+TOPO_DATA_DIR="${DATA_DIR}"
+LISTEN_HOST="127.0.0.1"
+LISTEN_PORT="${PORT}"
+NETDATA_URL="${NETDATA_URL:-http://127.0.0.1:19999}"
+SSH_TIMEOUT="60"
 EOF
 chmod 600 "${APP_DIR}/env"
 
@@ -48,11 +49,18 @@ After=network.target
 
 [Service]
 Type=simple
+# Recommended for least privilege: create a dedicated user and uncomment User=
+# User=netdata-topo
 Environment=MALLOC_ARENA_MAX=1
 EnvironmentFile=${APP_DIR}/env
 ExecStart=/usr/bin/python3 ${APP_DIR}/probe_api.py
 Restart=always
 RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=${DATA_DIR} /etc/netdata/go.d
 
 [Install]
 WantedBy=multi-user.target
@@ -66,16 +74,13 @@ cat <<EOF
 ================ Install Complete ================
 Service  : systemctl status ${SERVICE}
 Listen   : http://127.0.0.1:${PORT}
-Token    : ${TOKEN}  (saved in ${APP_DIR}/env)
+Token    : saved in ${APP_DIR}/env (chmod 600; run 'grep ADMIN_TOKEN ${APP_DIR}/env' on server)
 Agents   : ${DATA_DIR}/agents.json
 
-Add to your Nginx server block (before location /):
-
-  location ^~ /api/probes {
-      proxy_pass http://127.0.0.1:${PORT};
-      proxy_set_header Host \$host;
-      proxy_set_header X-Real-IP \$remote_addr;
-  }
+Configure Nginx using deploy/nginx.example.conf so ALL 3 routes proxy through 127.0.0.1:${PORT}:
+  - location = /api/v3/data      (transparent IP/domain/port scrubbing + microcache)
+  - location = /api/probes/meta  (sanitized public metadata & all-time traffic totals)
+  - location ^~ /api/probes      (admin-only probe & topology management)
 
 Restore probes after replacing an entry node:
   python3 ${APP_DIR}/probe_api.py --sync entry-a
