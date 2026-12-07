@@ -1826,15 +1826,17 @@
       const sentCol = labels.findIndex(v => typeof v === 'string' && v.startsWith(pingPrefix)
         && /^[a-zA-Z0-9_]+(?:@[^@]+)?$/.test(v.slice(pingPrefix.length)));
       const recvCol = sentCol < 0 ? -1 : labels.indexOf('received' + labels[sentCol].slice(4));
-      if (!endpoint && sentCol >= 0) icmpOnlyKeys.push(key);
       const read = (row, dim) => readCell(row[cols[dim]]);
+      let needsIcmpRtt = !endpoint && sentCol >= 0;
       series[key] = rows.map(row => {
         const status = ['success','timeout','failed'].find(dim => read(row, dim) > .5) ?? null;
         const value = status === 'success' ? read(row, 'latency') : null;
         const sent = readCell(row[sentCol]), recv = readCell(row[recvCol]);
         const hasPkt = sent !== null && recv !== null && sent > 0 && recv >= 0 && recv <= sent + 1e-6;
+        if (status === null && hasPkt) needsIcmpRtt = true;
         return {time:row[0] * 1000, value, status, sent:hasPkt ? sent : 0, lost:hasPkt ? Math.max(0, sent - recv) : 0};
       });
+      if (needsIcmpRtt) icmpOnlyKeys.push(key);
     }
     return {
       series, discovered: foundKeys, hostMap, icmpOnlyKeys, stepMs,
@@ -1875,6 +1877,7 @@
               const col = rLabels.findIndex(l => typeof l === 'string' && l.startsWith(pfx));
               if (col < 0) continue;
               for (const pt of parsed.series[key] || []) {
+                if (pt.status !== null) continue;
                 const row = rByTime.get(pt.time);
                 const rtt = row ? readCell(row[col]) : null;
                 if (rtt !== null && pt.sent > pt.lost) { pt.status = 'success'; pt.value = rtt; }

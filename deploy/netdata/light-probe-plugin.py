@@ -177,21 +177,28 @@ def main():
         sys.exit(0)
     emit_charts(pc_jobs, ping_jobs)
     pool = ThreadPoolExecutor(max_workers=max(2, min(8, len(pc_jobs) + len(ping_jobs))))
-    seq, next_tick = 1, time.monotonic()
+    seq, now = 1, time.monotonic()
+    for j in pc_jobs + ping_jobs:
+        j["next_run"] = now
     while running:
         now = time.monotonic()
-        if now < next_tick:
-            time.sleep(next_tick - now)
-        next_tick = time.monotonic() + UPDATE_EVERY
+        earliest = min(j["next_run"] for j in pc_jobs + ping_jobs)
+        if earliest > now:
+            time.sleep(min(earliest - now, 1.0))
+            continue
         futs_pc, futs_ping = [], []
         for j in pc_jobs:
-            for port in j["ports"]:
-                futs_pc.append((j["name"], port, pool.submit(tcp_probe, j.get("host", ""), port, j["timeout"])))
+            if j["next_run"] <= now + 0.05:
+                j["next_run"] = now + j["update_every"]
+                for port in j["ports"]:
+                    futs_pc.append((j["name"], port, pool.submit(tcp_probe, j.get("host", ""), port, j["timeout"])))
         for j in ping_jobs:
-            for host in j["hosts"]:
-                cnt = min(2, j.get("packets", 1))
-                futs_ping.append((j["name"], sanitize_id(host), pool.submit(icmp_probe, host, cnt, min(0.8, j["timeout"]), seq)))
-                seq = (seq + cnt) & 0x7FFF
+            if j["next_run"] <= now + 0.05:
+                j["next_run"] = now + j["update_every"]
+                for host in j["hosts"]:
+                    cnt = min(2, j.get("packets", 1))
+                    futs_ping.append((j["name"], sanitize_id(host), pool.submit(icmp_probe, host, cnt, min(0.8, j["timeout"]), seq)))
+                    seq = (seq + cnt) & 0x7FFF
         lines = []
         for name, port, fut in futs_pc:
             st, dt_ms = fut.result()
