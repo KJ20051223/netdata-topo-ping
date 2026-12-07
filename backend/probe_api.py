@@ -411,6 +411,9 @@ def _traffic_bg_loop():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
+        # Skip noisy 200 logs on high-frequency read endpoints; always log errors & admin ops
+        if len(args) >= 2 and str(args[1]) == "200" and str(args[0]).startswith(("GET /api/v3/data", "GET /api/probes/meta")):
+            return
         sys.stderr.write(f"[netdata-topo-api] {self.address_string()} {fmt % args}\n")
 
     def send_json(self, code: int, obj: dict):

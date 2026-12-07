@@ -3939,6 +3939,42 @@
     }
   }
 
+  const liveRing = { end: null, series: new Map(), discovered: new Set(), hostMap: new Map() };
+  function mergeLiveRing(snap, reset = false) {
+    if (reset || snap.end === null) {
+      liveRing.series.clear();
+      liveRing.discovered.clear();
+      liveRing.hostMap.clear();
+      liveRing.end = snap.end;
+    }
+    if (snap.end === null) return snap;
+    const end = Math.max(snap.end, liveRing.end ?? 0);
+    const cutoff = end - RECENT_SECONDS * 1000;
+    liveRing.end = end;
+    for (const k of snap.discovered) liveRing.discovered.add(k);
+    for (const [k, v] of snap.hostMap) liveRing.hostMap.set(k, v);
+    const keys = new Set([...liveRing.series.keys(), ...Object.keys(snap.series || {})]);
+    const mergedSeries = {};
+    let minStart = snap.start ?? end;
+    for (const k of keys) {
+      let m = liveRing.series.get(k);
+      if (!m) { m = new Map(); liveRing.series.set(k, m); }
+      for (const t of [...m.keys()]) { if (t <= cutoff) m.delete(t); }
+      for (const p of (snap.series[k] || [])) {
+        if (p.time <= cutoff) continue;
+        const old = m.get(p.time);
+        m.set(p.time, old ? {
+          ...p, status: p.status ?? old.status, value: p.status === null ? old.value : p.value,
+          sent: p.sent || old.sent, lost: p.sent ? p.lost : old.lost
+        } : p);
+      }
+      const arr = [...m.values()].sort((a, b) => a.time - b.time);
+      if (arr.length && arr[0].time < minStart) minStart = arr[0].time;
+      mergedSeries[k] = arr;
+    }
+    return {...snap, start: minStart, end, series: mergedSeries, discovered: new Set(liveRing.discovered), hostMap: new Map(liveRing.hostMap)};
+  }
+
   async function update() {
     clearTimeout(timer);
     if (standalone || demoMode || document.hidden || !navigator.onLine) return;
@@ -3947,7 +3983,9 @@
     liveRequest = ctrl; updateButtons(); void updateHistory(); void updateBaseline(); void fetchTraffic24h();
     try {
       const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
-      const [result] = await Promise.all([query(RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
+      const useIncr = !manualRefresh && liveRing.end !== null && lastUpdate > 0 && (Date.now() - lastUpdate < 20000);
+      const [rawResult] = await Promise.all([query(useIncr ? 30 : RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
+      const result = mergeLiveRing(rawResult, !useIncr);
       const trafficChanged = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',') !== prevTrafficSig;
       if (ctrl.signal.aborted) return;
       const prevSig = [...discoveredKeys].sort().join(',');
