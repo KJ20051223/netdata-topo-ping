@@ -64,7 +64,7 @@ def parse_simple_yaml_jobs(path: str):
     if not os.path.exists(path):
         return []
     jobs, cur, list_key = [], None, None
-    item_indent = None
+    item_indent, jobs_indent, in_jobs = None, None, False
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         for raw in f:
             line = raw.split("#", 1)[0].rstrip()
@@ -73,7 +73,12 @@ def parse_simple_yaml_jobs(path: str):
             indent = len(line) - len(line.lstrip())
             stripped = line.lstrip()
             if re.match(r"^jobs\s*:", stripped):
-                list_key = None
+                jobs_indent, in_jobs, list_key = indent, True, None
+                continue
+            if in_jobs and jobs_indent is not None and indent <= jobs_indent and not stripped.startswith("- "):
+                if cur and cur.get("name"):
+                    jobs.append(cur)
+                cur, list_key, in_jobs = None, None, False
                 continue
             if stripped.startswith("- "):
                 if list_key and item_indent is not None and indent > item_indent:
@@ -81,7 +86,9 @@ def parse_simple_yaml_jobs(path: str):
                     if list_key == "hosts" and val:
                         cur["hosts"].append(val)
                     elif list_key == "ports" and val.isdigit():
-                        cur["ports"].append(int(val))
+                        pv = int(val)
+                        if 1 <= pv <= 65535:
+                            cur["ports"].append(pv)
                     continue
                 if cur and cur.get("name"):
                     jobs.append(cur)
@@ -103,7 +110,7 @@ def parse_simple_yaml_jobs(path: str):
                     list_key = "hosts"
             elif k == "ports":
                 if v.startswith("["):
-                    cur["ports"] = [int(x.strip()) for x in v.strip("[]").split(",") if x.strip().isdigit()]
+                    cur["ports"] = [int(x.strip()) for x in v.strip("[]").split(",") if x.strip().isdigit() and 1 <= int(x.strip()) <= 65535]
                 else:
                     list_key = "ports"
             elif k == "timeout":
@@ -280,7 +287,7 @@ def emit_charts(pc_jobs, ping_jobs, emitted):
                 ]
     for old_cid in list(emitted.keys()):
         if old_cid not in active:
-            out.append(emitted.pop(old_cid) + " '' '' 'obsolete'")
+            out.append(emitted.pop(old_cid) + " 'obsolete'")
     return _write_lines(out)
 
 def _run_pc(name, port, host, timeout, inflight, key):

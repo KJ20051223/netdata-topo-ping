@@ -364,7 +364,7 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
     return json.dumps(scrub_netdata_payload(json.loads(text)), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-_SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)")
+_SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)", re.IGNORECASE)
 _NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
 _EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs")
 _SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag")
@@ -742,11 +742,16 @@ if __name__ == "__main__":
     class _Srv(ThreadingHTTPServer):
         request_queue_size = 64
         daemon_threads = True
-        def process_request_thread(self, request, client_address):
-            if not _CONN_SEM.acquire(timeout=5):
-                try: request.close()
-                except Exception: pass
+        def process_request(self, request, client_address):
+            if not _CONN_SEM.acquire(timeout=1):
+                self.shutdown_request(request)
                 return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                _CONN_SEM.release()
+                self.shutdown_request(request)
+        def process_request_thread(self, request, client_address):
             try:
                 super().process_request_thread(request, client_address)
             finally:

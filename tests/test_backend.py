@@ -80,7 +80,7 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         topo = {
             "nodes": [
                 {"id": "n1", "name": "HK Relay", "subtitle": "1.5Gbps v2.0"},
-                {"id": "n2", "name": "198.51.100.9", "subtitle": "exit.example.com"},
+                {"id": "n2", "name": "198.51.100.9", "subtitle": "EXIT.EXAMPLE.COM"},
             ],
             "edges": [],
         }
@@ -98,15 +98,26 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         self.assertTrue(mod._is_blocked_ip("169.254.169.254"))
         self.assertTrue(mod._is_blocked_ip("::ffff:100.64.0.1"))
         with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False, encoding="utf-8") as tf:
-            tf.write("jobs:\n  - host: 1.1.1.1\n    name: 'hk-1; bad'\n    ports:\n      - 443\n      - 8443\n")
+            tf.write("jobs:\n  - host: 1.1.1.1\n    name: 'hk-1; bad'\n    update_every: 2\n    ports:\n      - 443\n      - 99999\n      - 8443\nupdate_every: 99\n")
             tpath = tf.name
         try:
             jobs = mod.parse_simple_yaml_jobs(tpath)
             self.assertEqual(len(jobs), 1)
             self.assertEqual(jobs[0]["name"], "hk-1_bad")
             self.assertEqual(jobs[0]["ports"], [443, 8443])
+            self.assertEqual(jobs[0]["update_every"], 2)
         finally:
             Path(tpath).unlink(missing_ok=True)
+        # Verify obsolete sits in 10th options slot (not 12th module slot)
+        emitted = {"portcheck_a.port_443_status": "CHART portcheck_a.port_443_status '' 'TCP' 'boolean' 'status' 'portcheck.status' line 70000 1"}
+        captured = []
+        orig_w = mod._write_lines
+        mod._write_lines = lambda lines: (captured.extend(lines), True)[1]
+        try:
+            mod.emit_charts([], [], emitted)
+        finally:
+            mod._write_lines = orig_w
+        self.assertTrue(any(l.endswith(" 1 'obsolete'") for l in captured), f"Unexpected obsolete line: {captured}")
 
     def test_ssh_cmd_has_double_dash_separator(self):
         cmd = probe_api.ssh_cmd({"ssh": "user@198.51.100.1", "ssh_port": 2222})
