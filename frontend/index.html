@@ -704,7 +704,7 @@
   /* 4-Column Telemetry KPI Bar & Route Explorer Rail */
   .theme-seg button { padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; }
   .telemetry-bar {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
     margin: 0 0 12px; border-radius: 12px;
     background: var(--panel); border: 1px solid var(--line);
     box-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.28); overflow: hidden;
@@ -717,6 +717,7 @@
   .kpi-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
   .kpi-val { font: 640 clamp(1.06rem, 1.35vw, 1.32rem)/1.15 var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .kpi-val small { font-size: .72rem; font-weight: 500; color: var(--dim); margin-left: 3px; }
+  .kpi-sub { font: 500 .69rem/1.2 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .kpi-spark { width: 48px; height: 18px; flex: none; overflow: visible; }
   .kpi-scope-tag { font-size: .68rem; padding: 1px 6px; border-radius: 999px; background: rgba(91, 180, 248, 0.16); color: var(--accent); margin-left: auto; }
   [data-theme="light"] .kpi-scope-tag { background: #dce9ea; color: #08745e; }
@@ -765,8 +766,9 @@
   @media (max-width: 1080px) { .topo-workspace { grid-template-columns: 1fr; } .route-rail { height: auto; max-height: 360px; } }
   @media (max-width: 760px) {
     .telemetry-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .kpi-cell:nth-child(3) { border-left: 0; }
+    .kpi-cell:nth-child(3), .kpi-cell:nth-child(5) { border-left: 0; }
     .kpi-cell:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .kpi-cell:nth-child(5) { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; }
   }
   .rail-fastest {
     display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
@@ -867,6 +869,10 @@
     <div class="kpi-cell">
       <dt class="kpi-lbl" id="kpi-lbl-4"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--warn)" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>异常链路</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-4">—</span></dd>
+    </div>
+    <div class="kpi-cell">
+      <dt class="kpi-lbl" id="kpi-lbl-5"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span>24h 总流量</span></dt>
+      <dd class="kpi-row" style="align-items:baseline;gap:6px"><span class="kpi-val" id="kpi-val-5">—</span><span class="kpi-sub" id="kpi-sub-5"></span></dd>
     </div>
   </dl>
   <div class="status-bar">
@@ -1634,7 +1640,16 @@
     return (kbps / 1e6).toFixed(2) + ' Gbps';
   }
 
-  const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), range: 0, available: false };
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    if (bytes < 1024) return Math.round(bytes) + ' B';
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1073741824) return (bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1) + ' MB';
+    if (bytes < 1099511627776) return (bytes / 1073741824).toFixed(2) + ' GB';
+    return (bytes / 1099511627776).toFixed(2) + ' TB';
+  }
+
+  const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), vol24h: new Map(), volByHost: new Map(), range: 0, available: false, next24h: 0, req24h: null };
 
   function matchNodeHostName(node) {
     if (!node || node.role === 'user' || node.trafficHost === '__none__') return null;
@@ -1743,6 +1758,42 @@
       trafficState.history = parsed;
       trafficState.range = selected;
     } catch {}
+  }
+
+  async function fetchTraffic24h(force = false) {
+    if (standalone || demoMode || document.hidden || !navigator.onLine || trafficState.req24h || (!force && Date.now() < trafficState.next24h)) return;
+    const ctrl = new AbortController();
+    trafficState.req24h = ctrl;
+    try {
+      const params = new URLSearchParams({
+        contexts:'tunnel.traffic', after:'-86400', points:'3',
+        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+      });
+      const res = await fetch('/api/v3/data?' + params, {signal:ctrl.signal, cache:'no-store'});
+      if (!res.ok) { trafficState.next24h = Date.now() + 30000; return; }
+      const json = await res.json();
+      const step = Number(json?.view?.update_every) || 28800;
+      const parsed = parseTrafficJson(json);
+      if (!parsed || !parsed.size) { trafficState.next24h = Date.now() + 30000; return; }
+      trafficState.vol24h.clear();
+      trafficState.volByHost.clear();
+      for (const [id, item] of parsed) {
+        let inB = 0, outB = 0;
+        for (const p of item.series) { inB += Math.abs(p.inV) * 125 * step; outB += Math.abs(p.outV) * 125 * step; }
+        const rec = {id, tunnel:item.tunnel, host:item.host, inBytes:inB, outBytes:outB, totalBytes:inB + outB};
+        trafficState.vol24h.set(id, rec);
+        if (!trafficState.volByHost.has(item.host)) trafficState.volByHost.set(item.host, {host:item.host, inBytes:0, outBytes:0, totalBytes:0});
+        const agg = trafficState.volByHost.get(item.host);
+        agg.inBytes += inB; agg.outBytes += outB; agg.totalBytes += inB + outB;
+      }
+      trafficState.next24h = Date.now() + 60000;
+      renderTelemetryBar(lastRailCounts, false);
+      if (activeSelection && byId('tr-vol-note')) drawTrafficChart();
+    } catch {
+      trafficState.next24h = Date.now() + 30000;
+    } finally {
+      if (trafficState.req24h === ctrl) trafficState.req24h = null;
+    }
   }
 
   function resolveEdgeTraffic(edgeOrList, fromNode, toNode) {
@@ -2616,6 +2667,24 @@
     }
     return {inKbps, outKbps};
   }
+  function computeGlobalTraffic24h(nodes) {
+    if (!trafficState.volByHost.size) return null;
+    const pickHosts = role => [...new Set(nodes.filter(n => n.role === role).map(n => matchNodeHostName(n)).filter(h => h && trafficState.volByHost.has(h)))];
+    let hosts = pickHosts('entry');
+    if (!hosts.length) hosts = pickHosts('relay');
+    if (!hosts.length) hosts = [...trafficState.volByHost.keys()];
+    let inBytes = 0, outBytes = 0;
+    for (const h of hosts) {
+      const a = trafficState.volByHost.get(h);
+      if (a) { inBytes += a.inBytes; outBytes += a.outBytes; }
+    }
+    return {inBytes, outBytes, totalBytes: inBytes + outBytes};
+  }
+  function getTrafficVol24h(trafficKey) {
+    if (!trafficKey) return null;
+    if (trafficKey.startsWith('ALL@')) return trafficState.volByHost.get(trafficKey.slice(4)) || null;
+    return trafficState.vol24h.get(trafficKey) || null;
+  }
   function drawKpiSpark(svgEl, vals, color) {
     if (!svgEl) return;
     if (!vals.length) { svgEl.innerHTML = ''; return; }
@@ -2639,15 +2708,21 @@
       const l = byId('kpi-lbl-' + idx)?.querySelector('span'); if (l) l.textContent = label;
       const v = byId('kpi-val-' + idx); if (v) v.innerHTML = htmlVal;
     };
-    const spD = byId('kpi-spark-down'), spU = byId('kpi-spark-up');
+    const spD = byId('kpi-spark-down'), spU = byId('kpi-spark-up'), sub5 = byId('kpi-sub-5');
+    const v24 = computeGlobalTraffic24h(nodes);
     if (sel) {
       const valid = sel.hops.length - sel.missing;
       const badCnt = sel.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
       const rttTxt = sel.total !== null ? `${num(sel.total, 1)}<small>ms</small>` : '—';
+      const entryNode = nodes.find(n => sel.nodeIds?.includes(n.id) && n.role === 'entry');
+      const eHost = entryNode ? matchNodeHostName(entryNode) : null;
+      const eVol = eHost ? trafficState.volByHost.get(eHost) : null;
       setKpi(1, '分段合计（估算）', `<span data-state="${sel.worstState}" style="color:var(--tone,var(--fg))">${rttTxt}</span>`);
       setKpi(2, '已测分段', `${valid}<small>/ ${sel.hops.length}</small>`);
       setKpi(3, '路线跳数', `${sel.hops.length}<small>跳 · ${sel.nodeNames.length} 节点</small>`);
       setKpi(4, '异常分段', `<span data-state="${badCnt ? 'bad' : 'good'}" style="color:${badCnt ? 'var(--bad)' : 'var(--fg)'}">${badCnt}<small>段</small></span>`);
+      setKpi(5, eHost ? '入口 24h 流量' : '24h 总流量', (eVol || v24) ? esc(formatBytes((eVol || v24).totalBytes)) : '—');
+      if (sub5) sub5.textContent = (eVol || v24) ? `↓${formatBytes((eVol || v24).inBytes)} ↑${formatBytes((eVol || v24).outBytes)}` : '';
       if (spD) spD.innerHTML = ''; if (spU) spU.innerHTML = '';
       return;
     }
@@ -2658,6 +2733,8 @@
     setKpi(2, '总下行速率', tr ? esc(formatRate(tr.inKbps)) : '—');
     setKpi(3, '总上行速率', tr ? esc(formatRate(tr.outKbps)) : '—');
     setKpi(4, '异常链路', attempted ? `<span style="color:${counts.bad ? 'var(--bad)' : counts.warn ? 'var(--warn)' : 'var(--fg)'}">${abnormal}<small>段</small></span>` : '—');
+    setKpi(5, '24h 总流量', v24 ? esc(formatBytes(v24.totalBytes)) : '—');
+    if (sub5) sub5.textContent = v24 ? `↓${formatBytes(v24.inBytes)} ↑${formatBytes(v24.outBytes)}` : '';
     drawKpiSpark(spD, tr ? sparkBuf.down : [], 'var(--tr-in)');
     drawKpiSpark(spU, tr ? sparkBuf.up : [], 'var(--tr-out)');
   }
@@ -2797,6 +2874,7 @@
         <div>出站均值<b id="tr-out-mean">—</b></div>
         <div>出站峰值<b id="tr-out-peak">—</b></div>
       </div>
+      <div class="meta-line" id="tr-vol-note" style="margin-top:6px;font-size:.73rem"></div>
     </div>`;
   }
 
@@ -3148,6 +3226,12 @@
       byId('tr-in-peak').textContent = formatRate(inPeak);
       byId('tr-out-mean').textContent = formatRate(outMean);
       byId('tr-out-peak').textContent = formatRate(outPeak);
+      const volNote = byId('tr-vol-note');
+      if (volNote) {
+        const winBytes = (inMean + outMean) * 125 * (range * 60);
+        const v24 = getTrafficVol24h(trafficChartState.key);
+        volNote.textContent = `近 ${RANGES[range].label}消耗 ${formatBytes(winBytes)}${v24 ? ` · 近 24h 累计 ${formatBytes(v24.totalBytes)}（↓${formatBytes(v24.inBytes)} ↑${formatBytes(v24.outBytes)}）` : ''}`;
+      }
     }
     const maxV = Math.max(10, ...pts.map(p => Math.max(p.inV, p.outV))) * 1.15;
     const left = 64, right = w - 8, top = 14, bottom = h - 22;
@@ -3838,7 +3922,7 @@
     if (standalone || demoMode || document.hidden || !navigator.onLine) return;
     if (liveRequest) { restart = true; return; }
     const ctrl = new AbortController();
-    liveRequest = ctrl; updateButtons(); void updateHistory(); void updateBaseline();
+    liveRequest = ctrl; updateButtons(); void updateHistory(); void updateBaseline(); void fetchTraffic24h();
     try {
       const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
       const [result] = await Promise.all([query(RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);

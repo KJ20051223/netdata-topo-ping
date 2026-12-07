@@ -344,7 +344,9 @@ class Handler(BaseHTTPRequestHandler):
             points = int((qs.get("points") or ["300"])[0])
         except ValueError:
             return self.send_json(400, {"ok": False, "error": "Invalid range"})
-        if after not in {-30, -60, -300, -1800, -3600, -21600} or points not in {3, 30, 60, 90, 120, 300, 360, 720, 4320}:
+        if after == -86400 and contexts == "tunnel.traffic" and points == 3:
+            pass
+        elif after not in {-30, -60, -300, -1800, -3600, -21600} or points not in {3, 30, 60, 90, 120, 300, 360, 720, 4320}:
             return self.send_json(403, {"ok": False, "error": "Range not allowed"})
         points = min(points, 720)
         group_by = (qs.get("group_by") or ["instance,dimension"])[0]
@@ -376,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Accel-Expires", "0")
             else:
-                ttl = 5 if after <= -1800 else 1
+                ttl = 60 if after <= -86400 else (5 if after <= -1800 else 1)
                 self.send_header("Cache-Control", f"public, max-age={ttl}")
                 self.send_header("X-Accel-Expires", str(ttl))
             self.send_header("Content-Length", str(len(raw)))
