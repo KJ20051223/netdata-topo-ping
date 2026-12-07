@@ -668,30 +668,27 @@
   [data-theme="light"] .port-handle { fill: #ffffff; stroke: #08745e; }
   [data-theme="light"] .temp-wire { stroke: #08745e; }
   [data-theme="light"] .rtp-focus { color: #08745e; }
+  [data-theme="light"] .btn:not(.btn-primary):not(.btn-ghost), [data-theme="light"] .filter-chip:not([aria-pressed="true"]) { background: #ffffff; border-color: #c9d6db; color: var(--fg); }
+  [data-theme="light"] .btn:not(.btn-primary):not(.btn-ghost):hover:not(:disabled), [data-theme="light"] .filter-chip:not([aria-pressed="true"]):hover { background: #e5eff0; border-color: #9aaeb9; }
   [data-theme="light"] .mini-card, [data-theme="light"] .route-trace-panel, [data-theme="light"] .mobile-focus-bar, [data-theme="light"] .canvas-pop, [data-theme="light"] .admin-modal-card {
-    background: rgba(255, 255, 255, 0.96); border-color: rgba(15, 23, 42, 0.12); box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
+    background: #ffffff; border-color: #c9d6db; box-shadow: 0 4px 18px rgba(22, 44, 53, 0.08);
   }
-  [data-theme="light"] .mini-card:hover { background: #ffffff; border-color: var(--line-strong); }
-  [data-theme="light"] .mini-badge { background: #f1f5f9; }
+  [data-theme="light"] .mini-card:hover { background: #f7fafb; border-color: var(--line-strong); }
+  [data-theme="light"] .mini-badge { background: #e9eef1; }
   [data-theme="light"] .rtp-item, [data-theme="light"] .metric-box, [data-theme="light"] .chart-box, [data-theme="light"] .traffic-row, [data-theme="light"] .ed-item, [data-theme="light"] .ed-probe-card, [data-theme="light"] .node-link-row, [data-theme="light"] .switch-row {
-    background: #f8fafc; border-color: rgba(15, 23, 42, 0.10);
+    background: #f7fafb; border-color: #dce5e9;
   }
-  [data-theme="light"] .node-link-row:hover { background: #f0f9ff; border-color: var(--line-strong); }
-  [data-theme="light"] .rtp-focus { color: #0284c7; }
-  [data-theme="light"] .backdrop { background: rgba(15, 23, 42, 0.32); }
-  [data-theme="light"] .drawer { background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); box-shadow: -14px 0 42px rgba(15, 23, 42, 0.16); }
-  [data-theme="light"] .chart-tip { background: rgba(255, 255, 255, 0.97); color: var(--fg); box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12); }
-  [data-theme="light"] .tabs { background: #f1f5f9; }
-  [data-theme="light"] .tabs button[aria-selected="true"] { background: #ffffff; color: #0369a1; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08); }
-  [data-theme="light"] .ed-form, [data-theme="light"] .pub-card { background: #f8fafc; }
+  [data-theme="light"] .node-link-row:hover { background: #e5eff0; border-color: var(--line-strong); }
+  [data-theme="light"] .backdrop { background: rgba(36, 55, 68, 0.28); }
+  [data-theme="light"] .drawer { background: linear-gradient(180deg, #ffffff 0%, #f7fafb 100%); box-shadow: -14px 0 42px rgba(22, 44, 53, 0.16); }
+  [data-theme="light"] .chart-tip { background: rgba(255, 255, 255, 0.97); color: var(--fg); box-shadow: 0 6px 20px rgba(22, 44, 53, 0.12); }
+  [data-theme="light"] .tabs { background: #e9eef1; }
+  [data-theme="light"] .tabs button[aria-selected="true"] { background: #ffffff; color: #08745e; box-shadow: 0 1px 4px rgba(22, 44, 53, 0.08); }
+  [data-theme="light"] .ed-form, [data-theme="light"] .pub-card { background: #f7fafb; }
   [data-theme="light"] .field input, [data-theme="light"] .field select, [data-theme="light"] .field textarea, [data-theme="light"] .canvas-pop input, [data-theme="light"] .canvas-pop select, [data-theme="light"] .ed-inline-map select, [data-theme="light"] .admin-modal-card input {
-    background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.18);
+    background: #ffffff; color: #162c35; border-color: #c9d6db;
   }
-  [data-theme="light"] .ed-tag { background: rgba(2, 132, 199, 0.10); color: #0369a1; border-color: rgba(2, 132, 199, 0.25); }
-  [data-theme="light"] .ed-tag.user { background: rgba(219, 39, 119, 0.10); color: #be185d; border-color: rgba(219, 39, 119, 0.30); }
-  [data-theme="light"] .ed-tag.exit { background: rgba(5, 150, 105, 0.10); color: #047857; border-color: rgba(5, 150, 105, 0.28); }
-  [data-theme="light"] .ed-tag.auto { background: rgba(217, 119, 6, 0.10); color: #b45309; border-color: rgba(217, 119, 6, 0.28); }
-  [data-theme="light"] .probe-tabs button[aria-pressed="true"] { background: rgba(2, 132, 199, 0.12); color: #0369a1; }
+  [data-theme="light"] .probe-tabs button[aria-pressed="true"] { background: #dce9ea; color: #08745e; border-color: #08745e; }
   [data-theme="light"] .admin-modal-err { color: #a84562; }
   /* 4-Column Telemetry KPI Bar & Route Explorer Rail */
   .theme-seg button { padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; }
@@ -783,6 +780,11 @@
   [data-theme="light"] .mobile-view-tabs button[aria-pressed="true"] { background: #dce9ea; color: #08745e; }
   .metric-lbl { white-space: nowrap; }
   @media (max-width: 680px) {
+    #connection-label { display: none; }
+    .conn-pill { padding: 5px 8px; }
+    .seg button { padding: 0 7px; font-size: .74rem; }
+    .theme-seg button { padding: 0 7px; }
+    #btn-admin-auth { padding: 0 8px; font-size: .74rem; }
     .mobile-view-tabs { display: flex; }
     .status-bar { display: none; }
     .app[data-mview="topo"] .route-rail, .app[data-mview="topo"] .list-section { display: none; }
