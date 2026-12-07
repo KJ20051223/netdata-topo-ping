@@ -263,6 +263,8 @@
     stroke-linecap: round; stroke-linejoin: round;
     transition: stroke .18s ease, stroke-width .18s ease;
   }
+  .edge-g[data-flow="med"] .edge-path { stroke-width: 2.05; }
+  .edge-g[data-flow="heavy"] .edge-path { stroke-width: 2.45; }
   .edge-g.edge-user .edge-path { stroke: #e85d9e; stroke-dasharray: 4 6; animation: entryDash 1.4s linear infinite; }
   .edge-g.edge-user[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.85); }
   .edge-g.edge-user[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.9); }
@@ -2443,6 +2445,43 @@
       groups.map(g => `${g.id}|${g.items.length}`).join(';')
     ].join('#');
 
+    const flowRateSpec = kbps => {
+      if (kbps >= 50000) return {dur: '0.8s', r: '3.9', op: '1'};
+      if (kbps >= 10000) return {dur: '1.2s', r: '3.5', op: '0.98'};
+      if (kbps >= 2000)  return {dur: '1.8s', r: '3.1', op: '0.94'};
+      if (kbps >= 300)   return {dur: '2.5s', r: '2.7', op: '0.88'};
+      if (kbps >= 20)    return {dur: '3.4s', r: '2.3', op: '0.78'};
+      if (kbps >= 1)     return {dur: '4.5s', r: '2.0', op: '0.65'};
+      return null;
+    };
+    const flowTier = edgeTraffic => {
+      const k = edgeTraffic?.totalKbps || 0;
+      return k >= 5000 ? 'heavy' : k >= 300 ? 'med' : k >= 1 ? 'light' : 'idle';
+    };
+    const computeEdgeFlow = (m, edgeTraffic, isUserEdge) => {
+      const dotCol = m.state === 'bad' ? pal.arrBad : m.state === 'warn' ? pal.arrWarn : pal.flowGood;
+      if (isUserEdge) return {active: false, dotCol, inSpec: null, outSpec: null};
+      if (trafficState.available && edgeTraffic) {
+        const inSpec = flowRateSpec(edgeTraffic.inKbps || 0);
+        const outSpec = flowRateSpec(edgeTraffic.outKbps || 0);
+        const hasFlow = Boolean(inSpec || outSpec);
+        return {active: hasFlow && m.state !== 'unknown' && m.state !== 'loading', dotCol, inSpec, outSpec};
+      }
+      const alive = m.state === 'good' || m.state === 'warn';
+      return {active: alive, dotCol, inSpec: alive ? {dur: '4.2s', r: '2.5', op: '0.82'} : null, outSpec: null};
+    };
+    const syncFlowDot = (dotEl, spec, col) => {
+      if (!dotEl) return;
+      if (!spec) { dotEl.style.display = 'none'; return; }
+      dotEl.style.display = '';
+      dotEl.setAttribute('fill', col);
+      dotEl.style.color = col;
+      dotEl.setAttribute('r', spec.r);
+      dotEl.setAttribute('opacity', spec.op);
+      const anim = dotEl.querySelector('animateMotion');
+      if (anim && anim.getAttribute('dur') !== spec.dur) anim.setAttribute('dur', spec.dur);
+    };
+
     if (structSig === lastTopoStructSig && byId('topo-viewport')) {
       for (const node of nodes) {
         const gEl = svg.querySelector(`.node-g[data-node-id="${CSS.escape(node.id)}"]`);
@@ -2479,6 +2518,7 @@
         const pathG = svg.querySelector(`.edge-g[data-edge-id="${CSS.escape(g.id)}"]`);
         if (pathG) {
           pathG.dataset.state = m.state; pathG.dataset.rtt = rttAttr; pathG.dataset.route = routeTitle;
+          pathG.dataset.flow = isUserEdge ? 'idle' : flowTier(edgeTraffic);
           pathG.classList.toggle('active', isActive);
           pathG.querySelector('.edge-path')?.setAttribute('marker-end', `url(#${arr})`);
         }
@@ -2494,14 +2534,10 @@
         }
         const flowWrap = svg.querySelector(`.flow-dot-wrap[data-edge-id="${CSS.escape(g.id)}"]`);
         if (flowWrap) {
-          const active = !isUserEdge && (m.state === 'good' || m.state === 'warn');
-          flowWrap.style.display = active ? '' : 'none';
-          if (active) {
-            const kbps = edgeTraffic?.totalKbps || 0;
-            const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
-            const anim = flowWrap.querySelector('animateMotion');
-            if (anim && anim.getAttribute('dur') !== dur) anim.setAttribute('dur', dur);
-          }
+          const fl = computeEdgeFlow(m, edgeTraffic, isUserEdge);
+          flowWrap.style.display = fl.active ? '' : 'none';
+          syncFlowDot(flowWrap.querySelector('.flow-dot-in'), fl.active ? fl.inSpec : null, fl.dotCol);
+          syncFlowDot(flowWrap.querySelector('.flow-dot-out'), fl.active ? fl.outSpec : null, fl.dotCol);
         }
       }
       return;
@@ -2573,9 +2609,7 @@
       const trafficPill = hostTraffic && !isUser
         ? `<g transform="translate(${NODE_W - 14},${NODE_H - 12})"><text class="node-traffic-badge" text-anchor="end">⇄ ${esc(formatRate(hostTraffic.totalKbps))}</text></g>`
         : '';
-      const ringMarkup = (st === 'good' || st === 'warn' || st === 'bad')
-        ? `<circle class="status-ring" cx="${NODE_W - 20}" cy="${hostTraffic && !isUser ? 26 : NODE_H / 2}" r="4.8" fill="none" stroke="${dotColor}" stroke-width="1.3"/>`
-        : '';
+      const ringMarkup = `<circle class="status-ring" cx="${NODE_W - 20}" cy="${hostTraffic && !isUser ? 26 : NODE_H / 2}" r="4.8" fill="none" stroke="${dotColor}" stroke-width="1.3"${(st === 'good' || st === 'warn' || st === 'bad') ? '' : ' style="display:none"'}/>`;
       const dotY = hostTraffic && !isUser ? 26 : NODE_H / 2;
       const iconBox = isUser
         ? `<rect x="14" y="18" width="38" height="38" rx="10" fill="${pal.userBoxBg}" stroke="${pal.userBoxStroke}" stroke-width="1"/>
@@ -2617,18 +2651,15 @@
       const pillW = Math.max(60, fullText.length * 7.9 + 22);
       const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
       const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
-      edgePathMarkup += `<g class="edge-g${isUserEdge ? ' edge-user' : ''}${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-rtt="${rttAttr}" data-route="${esc(routeTitle)}" data-state="${m.state}">
+      edgePathMarkup += `<g class="edge-g${isUserEdge ? ' edge-user' : ''}${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-rtt="${rttAttr}" data-route="${esc(routeTitle)}" data-state="${m.state}" data-flow="${isUserEdge ? 'idle' : flowTier(edgeTraffic)}">
         <path class="edge-hit" d="${geom.d}"/>
         <path class="edge-casing" d="${geom.d}"/>
         <path class="edge-path" d="${geom.d}" marker-end="url(#${arr})"/>
       </g>`;
       if (!isUserEdge) {
-        const activeFlow = m.state === 'good' || m.state === 'warn';
-        const hostName = matchNodeHostName(nodeMap.get(g.from));
-        const kbps = edgeTraffic?.totalKbps ?? (hostName ? (trafficState.byHost.get(hostName)?.totalKbps || 0) : 0);
-        const dur = kbps > 5000 ? '1.5s' : kbps > 500 ? '2.2s' : kbps > 50 ? '3.0s' : '4.2s';
-        const dotCol = m.state === 'warn' ? pal.arrWarn : pal.flowGood;
-        flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"${activeFlow ? '' : ' style="display:none"'}><circle class="flow-dot" r="2.6" fill="${dotCol}" style="color:${dotCol}"><animateMotion dur="${dur}" repeatCount="indefinite" path="${geom.d}"/></circle></g>`;
+        const fl = computeEdgeFlow(m, edgeTraffic, isUserEdge);
+        const mkDot = (cls, spec, kp) => `<circle class="flow-dot ${cls}" r="${spec ? spec.r : '2.4'}" opacity="${spec ? spec.op : '0.8'}" fill="${fl.dotCol}" style="color:${fl.dotCol}${spec ? '' : ';display:none'}"><animateMotion keyPoints="${kp}" keyTimes="0;1" calcMode="linear" dur="${spec ? spec.dur : '4.2s'}" repeatCount="indefinite" path="${geom.d}"/></circle>`;
+        flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"${fl.active ? '' : ' style="display:none"'}>${mkDot('flow-dot-in', fl.active ? fl.inSpec : null, '0;1')}${mkDot('flow-dot-out', fl.active ? fl.outSpec : null, '1;0')}</g>`;
       }
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
         <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
