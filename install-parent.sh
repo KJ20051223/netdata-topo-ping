@@ -181,10 +181,12 @@ limit_req_zone $binary_remote_addr zone=api_probes_rl:4m rate=2r/s;
 EOF
 mkdir -p /var/cache/nginx/netdata_api /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d
 
+LISTEN_V6=""
+[[ -f /proc/net/if_inet6 ]] && LISTEN_V6="    listen [::]:${HTTP_PORT};"
 cat > /etc/nginx/sites-available/netdata-topo-ping.conf <<EOF
 server {
     listen ${HTTP_PORT};
-    listen [::]:${HTTP_PORT};
+${LISTEN_V6}
     server_name ${DOMAIN};
     root ${WEB_DIR};
     add_header X-Content-Type-Options "nosniff" always;
@@ -227,7 +229,7 @@ server {
 EOF
 ln -sf /etc/nginx/sites-available/netdata-topo-ping.conf /etc/nginx/sites-enabled/netdata-topo-ping.conf
 [[ "${DOMAIN}" == "_" ]] && rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl reload nginx
+nginx -t && systemctl enable --now nginx && systemctl reload nginx
 
 cat <<EOF
 
