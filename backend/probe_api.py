@@ -4,10 +4,10 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import hmac, ipaddress, json, os, re, socket, subprocess, sys, threading
+import hmac, ipaddress, json, os, re, socket, subprocess, sys, threading, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 DATA_DIR = Path(os.environ.get("TOPO_DATA_DIR", "/opt/netdata-topo-api/data"))
 AGENTS_FILE = DATA_DIR / "agents.json"
@@ -16,7 +16,12 @@ TOPO_FILE = DATA_DIR / "topology.json"
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
+NETDATA_URL = os.environ.get("NETDATA_URL", "http://127.0.0.1:19999")
 SSH_TIMEOUT = int(os.environ.get("SSH_TIMEOUT", "60"))
+ALLOWED_PUBLIC_CONTEXTS = {"portcheck.status|portcheck.latency|ping.host_packets", "ping.host_rtt"}
+ALLOWED_ADMIN_CONTEXTS = {"tunnel.traffic"}
+PORTCHECK_SCRUB_RE = re.compile(r"(portcheck_[A-Za-z0-9_-]+\.port_)\d{1,5}(_(?:status|connection_latency))")
+PING_SCRUB_RE = re.compile(r"(ping_[A-Za-z0-9_-]+\.(?:host_packets|host_rtt)_)[A-Za-z0-9_.-]+")
 
 KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
@@ -188,8 +193,53 @@ def sync_agent(agent: dict, all_probes: list, check_key: str = None):
             raise RuntimeError(f"SSH write failed ({agent['id']}:{path_str}): {w.stderr.strip()}")
     subprocess.run(base + ["pkill -x go.d.plugin || systemctl reload-or-restart netdata"], check=False, timeout=SSH_TIMEOUT)
 def mask_host(h: str) -> str:
-    m = re.match(r"^(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}$", str(h or ""))
-    return f"{m.group(1)}.*.*.*" if m else str(h or "")[:24]
+    return "已脱敏" if str(h or "").strip() else ""
+
+
+def scrub_netdata_str(s: str) -> str:
+    return PING_SCRUB_RE.sub(r"\g<1>target", PORTCHECK_SCRUB_RE.sub(r"\g<1>0\g<2>", s))
+
+
+def scrub_obj(obj):
+    if isinstance(obj, str):
+        return scrub_netdata_str(obj)
+    if isinstance(obj, list):
+        return [scrub_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: scrub_obj(v) for k, v in obj.items()}
+    return obj
+
+
+def scrub_netdata_payload(data: dict) -> dict:
+    if not isinstance(data, dict):
+        return data
+    summary = data.get("summary")
+    if isinstance(summary, dict):
+        summary["labels"] = []
+        if isinstance(summary.get("nodes"), list):
+            summary["nodes"] = [{k: n[k] for k in ("mg", "nm", "ni", "nd") if k in n} for n in summary["nodes"] if isinstance(n, dict)]
+        for key in ("instances", "contexts", "dimensions"):
+            if key in summary:
+                summary[key] = scrub_obj(summary[key])
+    if isinstance(data.get("result"), dict) and "labels" in data["result"]:
+        data["result"]["labels"] = scrub_obj(data["result"]["labels"])
+    for sec in ("db", "view"):
+        if isinstance(data.get(sec), dict) and "dimensions" in data[sec]:
+            data[sec]["dimensions"] = scrub_obj(data[sec]["dimensions"])
+    return data
+
+
+def sanitize_public_topology(topo):
+    if not isinstance(topo, dict):
+        return topo
+    out = json.loads(json.dumps(topo))
+    for n in out.get("nodes", []):
+        if isinstance(n, dict) and isinstance(n.get("subtitle"), str) and ("." in n["subtitle"] or "*" in n["subtitle"]):
+            n["subtitle"] = ""
+    for e in out.get("edges", []):
+        if isinstance(e, dict) and isinstance(e.get("ipMask"), str) and "." in e["ipMask"]:
+            e["ipMask"] = "已脱敏"
+    return out
 
 
 def public_agents(agents: list) -> list:
@@ -226,12 +276,67 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def handle_netdata_data(self, parsed_url):
+        qs = parse_qs(parsed_url.query, keep_blank_values=False)
+        contexts = (qs.get("contexts") or [""])[0].strip()
+        if contexts in ALLOWED_ADMIN_CONTEXTS:
+            if not self.check_auth():
+                return
+        elif contexts not in ALLOWED_PUBLIC_CONTEXTS:
+            return self.send_json(403, {"ok": False, "error": "Forbidden context"})
+        try:
+            after = max(-86400, min(-1, int((qs.get("after") or ["-60"])[0])))
+        except ValueError:
+            after = -60
+        try:
+            points = max(1, min(360, int((qs.get("points") or ["60"])[0])))
+        except ValueError:
+            points = 60
+        group_by = (qs.get("group_by") or ["instance,dimension"])[0]
+        if group_by not in {"instance,dimension", "dimension,instance", "instance", "dimension"}:
+            group_by = "instance,dimension"
+        time_group = (qs.get("time_group") or ["avg"])[0]
+        if time_group not in {"avg", "min", "max", "sum"}:
+            time_group = "avg"
+        tier = (qs.get("tier") or ["0"])[0]
+        if tier not in {"0", "1", "2"}:
+            tier = "0"
+        options = (qs.get("options") or ["minify"])[0]
+        if options not in {"minify", ""}:
+            options = "minify"
+        clean_params = {
+            "contexts": contexts, "after": str(after), "points": str(points),
+            "group_by": group_by, "time_group": time_group, "tier": tier
+        }
+        if options:
+            clean_params["options"] = options
+        if (qs.get("format") or [""])[0] in {"json2", "json"}:
+            clean_params["format"] = qs["format"][0]
+        url = f"{NETDATA_URL}/api/v3/data?{urlencode(clean_params)}"
+        try:
+            with urllib.request.urlopen(url, timeout=15) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+            if contexts in ALLOWED_PUBLIC_CONTEXTS:
+                payload = scrub_netdata_payload(payload)
+            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store" if contexts in ALLOWED_ADMIN_CONTEXTS else "public, max-age=1")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except Exception as err:
+            self.send_json(502, {"ok": False, "error": f"upstream error: {err.__class__.__name__}"})
+
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/api/v3/data":
+            return self.handle_netdata_data(parsed)
         if path == "/api/probes/meta":
             with LOCK:
                 agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
-                topology = load_json(TOPO_FILE, None)
+                topology = sanitize_public_topology(load_json(TOPO_FILE, None))
             return self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": public_meta_probes(probes), "topology": topology})
         if path != "/api/probes":
             return self.send_json(404, {"ok": False, "error": "Not found"})

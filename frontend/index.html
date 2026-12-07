@@ -1011,7 +1011,8 @@
     adminUnlocked = false; probeMgr.token = ''; probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
     try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
     if (canvasEditMode) setCanvasEditMode(false);
-    closeDrawers(); syncAdminUi();
+    clearTrafficState();
+    closeDrawers(); syncAdminUi(); renderAll(true);
   }
   async function verifyAdminToken(tokenInput, silent = false) {
     const tok = String(tokenInput || '').replace(/^[\s`"'：:]+|[\s`"'：:]+$/g, '');
@@ -1038,6 +1039,7 @@
       probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
       try { sessionStorage.setItem(TOKEN_KEY, tok); } catch {}
       const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi();
+      void fetchTrafficLive().then(() => { if (isAdminUnlocked()) renderAll(true); });
       if (typeof act === 'function') act();
       return true;
     } catch (err) {
@@ -1410,14 +1412,22 @@
     return out;
   }
 
+  function clearTrafficState() {
+    trafficState.live.clear();
+    trafficState.byHost.clear();
+    trafficState.history.clear();
+    trafficState.range = 0;
+    trafficState.available = false;
+  }
+
   async function fetchTrafficLive(signal) {
-    if (standalone || demoMode) return;
+    if (standalone || demoMode || !isAdminUnlocked() || !probeMgr.token) { clearTrafficState(); return; }
     try {
       const params = new URLSearchParams({
         contexts:'tunnel.traffic', after:'-30', points:'3',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store', headers:{'Authorization':'Bearer ' + probeMgr.token}});
       if (!res.ok) return;
       const parsed = parseTrafficJson(await res.json());
       if (!parsed || !parsed.size) return;
@@ -1437,13 +1447,13 @@
   }
 
   async function fetchTrafficHistory(selected, signal) {
-    if (standalone || demoMode) return;
+    if (standalone || demoMode || !isAdminUnlocked() || !probeMgr.token) return;
     try {
       const params = new URLSearchParams({
         contexts:'tunnel.traffic', after:String(-selected * 60), points:String(RANGES[selected].points),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal, cache:'no-store', headers:{'Authorization':'Bearer ' + probeMgr.token}});
       if (!res.ok) return;
       const parsed = parseTrafficJson(await res.json());
       if (!parsed || !parsed.size) return;
