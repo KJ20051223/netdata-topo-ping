@@ -109,11 +109,11 @@ python3 /opt/netdata-topo-api/probe_api.py --sync <agent_id>
 
 如需将监控页公开发布给他人浏览，建议完整启用以下防护层（对应模板均在 `deploy/` 中）：
 
-1. **API 透明脱敏（防 F12 泄露目标 IP / 落地域名 / 业务端口）**：将 `/api/v3/data` 经由 `backend/probe_api.py` 转发，自动清空 `summary.labels` 并把所有 `portcheck` 端口重写为 `port_0`、`ping` 目标重写为 `_target`，同时清洗 `/api/probes/meta` 与拓扑 `ipMask`。
+1. **API 透明脱敏（防 F12 泄露目标 IP / 落地域名 / 业务端口）**：将 `/api/v3/data` 经由 `backend/probe_api.py` 转发，自动清空 `summary.labels` 并把所有 `portcheck` 端口重写为 `port_0`、`ping` 目标重写为 `_target`，同时清洗 `/api/probes/meta` 与拓扑 `ipMask`；脱敏代理内建线程本地 HTTP Keep-Alive 连接复用与 `result.data` 数值矩阵零解析旁路（仅解析 ~4 KB 元数据），CPU 与内存开销显著低于整包反序列化。
 2. **游客权限隔离**：未解锁「🔒 管理员」时隐藏并拦截「导出快照」、画布编辑与全部 `/api/probes` 写接口（服务端使用 `hmac.compare_digest` 校验 Bearer Token）；如需同时对游客隐藏实时带宽，可在 `probe_api.py` 将 `"tunnel.traffic"` 移入 `ALLOWED_ADMIN_CONTEXTS`。
 3. **锁死 Netdata 原生端口（防绕过 Nginx 直扫面板）**：参考 `deploy/netdata/parent-acl.example.conf` 配置 `allow dashboard from = localhost`，并配合 `deploy/netdata-port-guard.nft.example` 在内核层仅放行本机与子机 IP（IPv4 + IPv6）。
 4. **防源站直连与伪造限速头**：如前端接入 Cloudflare，运行 `deploy/cloudflare-realip.sh` 生成官方回源 IP 段配置，开启 `default_server` 的 `ssl_reject_handshake on`（拒绝裸 IP 吐证书），并对非 CF 来源返回 `444`（80 端口保留 `/.well-known/acme-challenge/` 供 Certbot 自动续签）。
-5. **防缓存穿透与资源压降**：Nginx 与后端双层限定 `contexts`、`after`、`points` 固定白名单并采用规范化 `proxy_cache_key`（忽略随机查询参数）；在各子机 `stream.conf` 添加 `send charts matching = portcheck_* ping_* tunnel.*` 可大幅降低主节点 CPU 与带宽。
+5. **防缓存穿透与资源压降**：Nginx 与后端双层限定 `contexts`、`after`、`points` 固定白名单并采用规范化 `proxy_cache_key`（忽略随机查询参数）；后端对实时查询返回 `X-Accel-Expires: 1`、历史窗口（`after <= -1800`）返回 `X-Accel-Expires: 5`，配合 systemd `MALLOC_ARENA_MAX=1` 与子机 `stream.conf` 的 `send charts matching = portcheck_* ping_* tunnel.*`，可在保持 1 秒轮询的同时大幅压低主节点 CPU 与内存占用。
 
 ## License
 

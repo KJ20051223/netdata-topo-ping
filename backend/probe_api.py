@@ -4,7 +4,7 @@
 Zero third-party dependencies (Python 3 stdlib only).
 Manages Netdata go.d portcheck.conf & ping.conf safely inside marker blocks.
 """
-import hmac, ipaddress, json, os, re, socket, subprocess, sys, threading, urllib.request
+import hmac, http.client, ipaddress, json, os, re, socket, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
@@ -17,6 +17,11 @@ ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "6367"))
 NETDATA_URL = os.environ.get("NETDATA_URL", "http://127.0.0.1:19999")
+_ND_PARSED = urlparse(NETDATA_URL)
+_ND_HOST = _ND_PARSED.hostname or "127.0.0.1"
+_ND_PORT = _ND_PARSED.port or (443 if _ND_PARSED.scheme == "https" else 80)
+_ND_SCHEME = _ND_PARSED.scheme or "http"
+_ND_TLS = threading.local()
 SSH_TIMEOUT = int(os.environ.get("SSH_TIMEOUT", "60"))
 ALLOWED_PUBLIC_CONTEXTS = {"portcheck.status|portcheck.latency|ping.host_packets", "ping.host_rtt", "tunnel.traffic"}
 ALLOWED_ADMIN_CONTEXTS = set()
@@ -229,6 +234,56 @@ def scrub_netdata_payload(data: dict) -> dict:
     return data
 
 
+def fetch_netdata_raw(query_str: str, timeout: int = 15) -> bytes:
+    """Fetch Netdata /api/v3/data over a thread-local persistent HTTP keep-alive connection."""
+    path = f"/api/v3/data?{query_str}"
+    conn_cls = http.client.HTTPSConnection if _ND_SCHEME == "https" else http.client.HTTPConnection
+    for attempt in range(2):
+        conn = getattr(_ND_TLS, "conn", None)
+        if conn is None:
+            conn = conn_cls(_ND_HOST, _ND_PORT, timeout=timeout)
+            _ND_TLS.conn = conn
+        try:
+            conn.request("GET", path, headers={"Connection": "keep-alive"})
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status != 200:
+                raise RuntimeError(f"Netdata HTTP {resp.status}")
+            return body
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            _ND_TLS.conn = None
+            if attempt == 1:
+                raise
+
+
+def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
+    """Fast path: splice out the large numeric result.data matrix in C-speed before json.loads
+    so Python only parses/dumps ~4 KB of metadata instead of ~160 KB of floats."""
+    text = raw_bytes.decode("utf-8", "replace")
+    idx_res = text.find('"result":{')
+    idx_data = text.find('"data":[', idx_res) if idx_res != -1 else -1
+    if idx_data != -1:
+        arr_start = idx_data + 7
+        candidates = [p for p in (text.find('],"', arr_start), text.find(']}', arr_start)) if p != -1]
+        if candidates:
+            arr_end = min(candidates) + 1
+            data_slice = text[arr_start:arr_end]
+            if '"' not in data_slice and "{" not in data_slice:
+                placeholder = '"__DATA_SLICE_PLACEHOLDER__"'
+                reduced = text[:arr_start] + placeholder + text[arr_end:]
+                try:
+                    obj = scrub_netdata_payload(json.loads(reduced))
+                    out = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+                    return out.replace(placeholder, data_slice, 1).encode("utf-8")
+                except Exception:
+                    pass
+    return json.dumps(scrub_netdata_payload(json.loads(text)), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def sanitize_public_topology(topo):
     if not isinstance(topo, dict):
         return topo
@@ -312,16 +367,18 @@ class Handler(BaseHTTPRequestHandler):
             clean_params["options"] = options
         if (qs.get("format") or [""])[0] in {"json2", "json"}:
             clean_params["format"] = qs["format"][0]
-        url = f"{NETDATA_URL}/api/v3/data?{urlencode(clean_params)}"
         try:
-            with urllib.request.urlopen(url, timeout=15) as resp:
-                payload = json.loads(resp.read().decode("utf-8", "replace"))
-            if contexts in ALLOWED_PUBLIC_CONTEXTS:
-                payload = scrub_netdata_payload(payload)
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            raw_upstream = fetch_netdata_raw(urlencode(clean_params), timeout=15)
+            raw = scrub_netdata_fast_bytes(raw_upstream) if contexts in ALLOWED_PUBLIC_CONTEXTS else raw_upstream
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store" if contexts in ALLOWED_ADMIN_CONTEXTS else "public, max-age=1")
+            if contexts in ALLOWED_ADMIN_CONTEXTS:
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Expires", "0")
+            else:
+                ttl = 5 if after <= -1800 else 1
+                self.send_header("Cache-Control", f"public, max-age={ttl}")
+                self.send_header("X-Accel-Expires", str(ttl))
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)

@@ -30,6 +30,7 @@ fi
 if [[ ! -f "${DATA_DIR}/probes.json" ]]; then
   echo "[]" > "${DATA_DIR}/probes.json"
 fi
+chmod 600 "${DATA_DIR}/agents.json" "${DATA_DIR}/probes.json"
 
 cat > "${APP_DIR}/env" <<EOF
 ADMIN_TOKEN=${TOKEN}
@@ -47,6 +48,7 @@ After=network.target
 
 [Service]
 Type=simple
+Environment=MALLOC_ARENA_MAX=1
 EnvironmentFile=${APP_DIR}/env
 ExecStart=/usr/bin/python3 ${APP_DIR}/probe_api.py
 Restart=always
