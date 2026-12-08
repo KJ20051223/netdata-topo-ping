@@ -431,6 +431,7 @@
   .ed-tag { font-size: .68rem; padding: 1px 6px; border-radius: 5px; background: rgba(91, 180, 248, 0.14); color: #9cd4ff; border: 1px solid rgba(91, 180, 248, 0.28); }
   .ed-tag.user { background: rgba(232, 93, 158, 0.16); color: #f9a8d4; border-color: rgba(232, 93, 158, 0.42); }
   .ed-tag.entry { background: rgba(91, 180, 248, 0.14); color: #9cd4ff; border-color: rgba(91, 180, 248, 0.34); }
+  .ed-tag.relay_exit { background: rgba(45, 212, 191, 0.14); color: #5eead4; border-color: rgba(45, 212, 191, 0.32); }
   .ed-tag.exit { background: rgba(74, 222, 159, 0.12); color: #86efac; border-color: rgba(74, 222, 159, 0.28); }
   .ed-tag.auto { background: rgba(251, 191, 36, 0.12); color: #fde68a; border-color: rgba(251, 191, 36, 0.3); }
   .ed-form {
@@ -716,6 +717,7 @@
   [data-theme="light"] .ed-tag { background: #dce9ea; color: #08745e; border-color: rgba(8, 116, 94, 0.28); }
   [data-theme="light"] .ed-tag.user { background: rgba(192, 38, 110, 0.10); color: #9d174d; border-color: rgba(192, 38, 110, 0.30); }
   [data-theme="light"] .ed-tag.entry { background: rgba(39, 95, 170, 0.10); color: #275faa; border-color: rgba(39, 95, 170, 0.28); }
+  [data-theme="light"] .ed-tag.relay_exit { background: rgba(13, 148, 136, 0.12); color: #0f766e; border-color: rgba(13, 148, 136, 0.30); }
   [data-theme="light"] .ed-tag.exit { background: #d6efe8; color: #065f4d; border-color: rgba(8, 116, 94, 0.28); }
   [data-theme="light"] .ed-tag.auto { background: rgba(151, 81, 10, 0.10); color: #97510a; border-color: rgba(151, 81, 10, 0.28); }
   [data-theme="light"] .tabs { background: #e2eaee; }
@@ -1228,7 +1230,7 @@
   const BASELINE_STORAGE_KEY = 'nd_topo_baselines_v1', BASELINE_TTL_MS = 24 * 3600 * 1000, BASELINE_REFRESH_MS = 5 * 60 * 1000, HARD_BAD_RTT_MS = 1000;
   const PROBE_LABELS = {success:'成功', timeout:'超时', failed:'失败'};
   const STATE_LABELS = {good:'正常', warn:'告警', bad:'异常', unknown:'未知', loading:'读取中'};
-  const ROLE_LABELS = {user:'用户', entry:'入口', relay:'中转', exit:'落地'};
+  const ROLE_LABELS = {user:'用户', entry:'入口', relay:'中转', relay_exit:'中转/落地', exit:'落地'};
   const FLAGS = {
     CN: {name:'中国大陆', svg:'<rect width="18" height="12" rx="1.5" fill="#de2910"/><polygon points="3.6,2.1 4.1,3.7 5.8,3.7 4.4,4.6 4.9,6.2 3.6,5.2 2.3,6.2 2.8,4.6 1.4,3.7 3.1,3.7" fill="#ffde00"/><circle cx="7.2" cy="2.1" r=".55" fill="#ffde00"/><circle cx="8.2" cy="3.4" r=".55" fill="#ffde00"/><circle cx="8.1" cy="5.0" r=".55" fill="#ffde00"/><circle cx="7.0" cy="6.1" r=".55" fill="#ffde00"/>'},
     HK: {name:'中国香港', svg:'<rect width="18" height="12" rx="1.5" fill="#de2910"/><g fill="#fff" transform="translate(9 6)"><ellipse rx="1.1" ry="2.6" transform="rotate(0) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(72) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(144) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(216) translate(0,-1.4)"/><ellipse rx="1.1" ry="2.6" transform="rotate(288) translate(0,-1.4)"/></g>'},
@@ -1293,7 +1295,7 @@
   }
 
   const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-  const SAFE_ROLES = new Set(['user', 'entry', 'relay', 'exit']);
+  const SAFE_ROLES = new Set(['user', 'entry', 'relay', 'relay_exit', 'exit']);
   const cleanText = (v, maxLen = 80) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
 
   function decodeConfigHash(str) {
@@ -1664,7 +1666,7 @@
     const pruned = pruneMissingConfig(discoveredKeys);
     autoNodes = [];
     autoEdges = [];
-    const ROLE_RANK = {user:0, entry:1, relay:2, exit:3};
+    const ROLE_RANK = {user:0, entry:1, relay:2, relay_exit:2, exit:3};
     const isReverseProbeDir = (agentRole, peerRole) => {
       const pr = ROLE_RANK[peerRole] ?? 0, ar = ROLE_RANK[agentRole] ?? 1;
       return peerRole === 'user' || pr < ar;
@@ -1808,11 +1810,13 @@
 
   function getFilteredGraph() {
     const base = getActiveGraph();
-    if (!activeFilter || !base.nodes.some(n => n.id === activeFilter)) {
+    const filterNode = activeFilter ? base.nodes.find(n => n.id === activeFilter) : null;
+    if (!filterNode) {
       activeFilter = null;
       return base;
     }
-    const {nodeIds, edges} = traceReachable([activeFilter], [activeFilter], base.edges);
+    const downSeeds = filterNode.role === 'relay_exit' ? [] : [activeFilter];
+    const {nodeIds, edges} = traceReachable([activeFilter], downSeeds, base.edges);
     return {
       ...base,
       nodes: base.nodes.filter(n => nodeIds.has(n.id)),
@@ -1829,11 +1833,12 @@
     lastFilterSig = sig;
     const users = nodes.filter(n => n.role === 'user');
     const entries = nodes.filter(n => n.role === 'entry');
+    const relayExits = nodes.filter(n => n.role === 'relay_exit');
     const exits = nodes.filter(n => n.role === 'exit');
     if (nodes.length <= 2) { bar.hidden = true; return; }
     bar.hidden = false;
     const chip = n => `<button type="button" class="filter-chip" data-filter-node="${esc(n.id)}" aria-pressed="${activeFilter === n.id}">${flagSvgHtml(n.flag, 14, 9)} ${esc(n.name)}</button>`;
-    const groups = [users, entries, exits].filter(g => g.length);
+    const groups = [users, entries, relayExits, exits].filter(g => g.length);
     bar.innerHTML = `<span>视图筛选：</span>` +
       `<button type="button" class="filter-chip" data-filter-node="" aria-pressed="${!activeFilter}">全部 (${nodes.length})</button>` +
       groups.map(g => g.map(chip).join('')).join('<span class="filter-sep" aria-hidden="true"></span>');
@@ -3235,7 +3240,9 @@
       const m = edgeGroupMetrics(g);
       return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
     });
-    cachedAllRoutes = enumerateChainRoutes(groupedAll, null, nodeMap);
+    const filterNode = activeFilter ? nodeMap.get(activeFilter) : null;
+    const railFocus = filterNode?.role === 'exit' ? {nodeId: activeFilter} : null;
+    cachedAllRoutes = enumerateChainRoutes(groupedAll, railFocus, nodeMap);
     if (selectedRouteKey && !cachedAllRoutes.some(r => r.key === selectedRouteKey)) selectedRouteKey = null;
     renderTelemetryBar(counts, fromPoll);
 
@@ -4191,6 +4198,7 @@
               <option value="user"${n.role === 'user' ? ' selected' : ''}>用户 (排在第一跳前 · 虚线连接)</option>
               <option value="entry"${n.role === 'entry' ? ' selected' : ''}>入口 / 前置 (第一跳机器)</option>
               <option value="relay"${n.role === 'relay' ? ' selected' : ''}>中转节点</option>
+              <option value="relay_exit"${n.role === 'relay_exit' ? ' selected' : ''}>中转/落地 (兼作中转与落地)</option>
               <option value="exit"${n.role === 'exit' ? ' selected' : ''}>落地节点</option>
             </select></div>
           </div>
@@ -4278,7 +4286,7 @@
           </div>
           <div class="ed-row">
             <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required value="${esc(ea?.name || '')}" placeholder="如 日本东京 / 家宽软路由"></div>
-            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ea?.flag || 'CN')}</select><select name="role" id="ag-role-sel" style="flex:0 0 96px"><option value="entry"${agRoleCur === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${agRoleCur === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${agRoleCur === 'exit' ? ' selected' : ''}>落地</option><option value="user"${agRoleCur === 'user' ? ' selected' : ''}>用户端</option></select></div></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ea?.flag || 'CN')}</select><select name="role" id="ag-role-sel" style="flex:0 0 108px"><option value="entry"${agRoleCur === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${agRoleCur === 'relay' ? ' selected' : ''}>中转</option><option value="relay_exit"${agRoleCur === 'relay_exit' ? ' selected' : ''}>中转/落地</option><option value="exit"${agRoleCur === 'exit' ? ' selected' : ''}>落地</option><option value="user"${agRoleCur === 'user' ? ' selected' : ''}>用户端</option></select></div></div>
           </div>
           ${ea ? '' : '<label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.78rem">同时上报本机实时网速（WAN 口）</strong><small>自动识别默认出口网卡；适合软路由 / 入口机，在画布显示实时速率与流量光点</small></span><input type="checkbox" name="reportTraffic" id="ag-report-tr"></label>'}
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -4339,7 +4347,7 @@
         </div>
         <div class="ed-row">
           <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(ep?.name || draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
-          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ep?.flag || draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${curRole === 'user' ? ' selected' : ''}>用户</option><option value="entry"${curRole === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${curRole === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${curRole === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
+          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ep?.flag || draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 102px"><option value="user"${curRole === 'user' ? ' selected' : ''}>用户</option><option value="entry"${curRole === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${curRole === 'relay' ? ' selected' : ''}>中转</option><option value="relay_exit"${curRole === 'relay_exit' ? ' selected' : ''}>中转/落地</option><option value="exit"${curRole === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
         </div>
         <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.76rem">允许探测内网 IP（IEPL / IX / Tailscale / 局域网）</strong><small>放行 10/172.16/192.168/100.64 段并自动同步所有子机；永久禁止 127.0.0.1 与 169.254 云元数据</small></span><input type="checkbox" data-allow-private-ips${probeMgr.settings?.allowPrivateIps ? ' checked' : ''}></label>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -5264,25 +5272,26 @@
     const stateRank = {bad: 3, warn: 2, unknown: 1, good: 0};
     let steps = 0;
     const MAX_STEPS = 8000, MAX_ROUTES = 200;
+    const recordRoute = (nodeIds, pathEdges) => {
+      if (!pathEdges.length) return;
+      if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
+      if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
+      const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown'}));
+      const valid = hops.filter(h => h.rtt !== null).map(h => h.rtt);
+      const missing = hops.length - valid.length;
+      const total = valid.length ? valid.reduce((a, b) => a + b, 0) : null;
+      let worstState = missing ? 'unknown' : 'good';
+      for (const h of hops) if ((stateRank[h.state] ?? 1) > (stateRank[worstState] ?? 0)) worstState = h.state;
+      const key = nodeIds.join('>');
+      const cand = {key, nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), edgeIds: pathEdges.map(e => e.id), hops, total, missing, worstState};
+      const prev = byKey.get(key);
+      if (!prev || (cand.missing < prev.missing) || (cand.missing === prev.missing && (cand.total ?? 1e9) < (prev.total ?? 1e9))) byKey.set(key, cand);
+    };
     const dfs = (u, nodeIds, pathEdges, seen) => {
       if (++steps > MAX_STEPS || byKey.size >= MAX_ROUTES) return;
       const nexts = (outMap.get(u) || []).filter(e => !seen.has(e.to));
-      if (!nexts.length) {
-        if (!pathEdges.length) return;
-        if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
-        if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
-        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown'}));
-        const valid = hops.filter(h => h.rtt !== null).map(h => h.rtt);
-        const missing = hops.length - valid.length;
-        const total = valid.length ? valid.reduce((a, b) => a + b, 0) : null;
-        let worstState = missing ? 'unknown' : 'good';
-        for (const h of hops) if ((stateRank[h.state] ?? 1) > (stateRank[worstState] ?? 0)) worstState = h.state;
-        const key = nodeIds.join('>');
-        const cand = {key, nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), edgeIds: pathEdges.map(e => e.id), hops, total, missing, worstState};
-        const prev = byKey.get(key);
-        if (!prev || (cand.missing < prev.missing) || (cand.missing === prev.missing && (cand.total ?? 1e9) < (prev.total ?? 1e9))) byKey.set(key, cand);
-        return;
-      }
+      if (!nexts.length) { recordRoute(nodeIds, pathEdges); return; }
+      if (nodeMap?.get(u)?.role === 'relay_exit' && pathEdges.length) recordRoute(nodeIds, pathEdges);
       for (const e of nexts) {
         seen.add(e.to); nodeIds.push(e.to); pathEdges.push(e);
         dfs(e.to, nodeIds, pathEdges, seen);
@@ -5433,10 +5442,11 @@
         <input name="name" required value="${esc(n.name)}" placeholder="节点名称">
         <div style="display:flex;gap:6px">
           <select name="flag" style="flex:1">${flagOpts}</select>
-          <select name="role" style="flex:0 0 82px">
+          <select name="role" style="flex:0 0 98px">
             <option value="user"${n.role === 'user' ? ' selected' : ''}>用户</option>
             <option value="entry"${n.role === 'entry' ? ' selected' : ''}>入口</option>
             <option value="relay"${n.role === 'relay' ? ' selected' : ''}>中转</option>
+            <option value="relay_exit"${n.role === 'relay_exit' ? ' selected' : ''}>中转/落地</option>
             <option value="exit"${n.role === 'exit' ? ' selected' : ''}>落地</option>
           </select>
         </div>

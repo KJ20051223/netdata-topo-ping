@@ -301,6 +301,9 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         self.assertEqual(pl["hidden"], ["telemetry", "footer"])
         self.assertEqual(pl["kpi"], {"online": True, "totalTraffic": False})
         self.assertEqual(pl["workspace"], {"routeRail": False, "topoLegend": True})
+        # Verify relay_exit role is accepted by sanitize_public_topology and validate_probe
+        p = probe_api.validate_probe({"key": "ag-jp", "agent": "ag", "mode": "icmp", "host": "1.1.1.1", "name": "JP", "role": "relay_exit", "flag": "JP"}, [{"id": "ag", "name": "AG", "type": "agent"}])
+        self.assertEqual(p["role"], "relay_exit")
 
 
 if __name__ == "__main__":

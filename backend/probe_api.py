@@ -165,7 +165,7 @@ def validate_probe(body: dict, agents: list, allow_private: bool = False) -> dic
             raise ValueError("TCP port must be between 1 and 65535")
     name = str(body.get("name", host)).strip()[:40] or host
     role = str(body.get("role", "user")).strip().lower()
-    if role not in ("user", "entry", "relay", "exit"):
+    if role not in ("user", "entry", "relay", "relay_exit", "exit"):
         role = "user"
     flag = str(body.get("flag", "CN")).strip().upper()[:8] or "CN"
     return {"key": key, "agent": agent, "mode": mode, "host": host, "port": port, "name": name, "role": role, "flag": flag}
@@ -959,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self.send_json(400, {"ok": False, "error": "Agent name required"})
             role = body.get("role", "entry")
-            if role not in ("user", "entry", "relay", "exit"):
+            if role not in ("user", "entry", "relay", "relay_exit", "exit"):
                 role = "entry"
             flag = str(body.get("flag", "CN")).strip().upper()
             if flag not in ("CN", "HK", "TW", "SG", "JP", "KR", "US", "DE", "GB", "OTHER"):
@@ -992,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not target:
                     return self.send_json(404, {"ok": False, "error": "Agent not found"})
                 target["name"] = name
-                if role in ("user", "entry", "relay", "exit"):
+                if role in ("user", "entry", "relay", "relay_exit", "exit"):
                     target["role"] = role
                 if flag in ("CN", "HK", "TW", "SG", "JP", "KR", "US", "DE", "GB", "OTHER"):
                     target["flag"] = flag
