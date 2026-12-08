@@ -31,6 +31,8 @@ assert.match(html, /if\s*\(!hashPreviewMode\)\s*try\s*\{\s*localStorage\.setItem
 assert.match(html, /function trafficAuthHeaders/, 'traffic fetches must attach auth header when admin unlocked');
 assert.match(html, /nodeIdSet\.has\(e\.from\)\s*&&\s*nodeIdSet\.has\(e\.to\)\s*&&\s*e\.from\s*!==\s*e\.to/, 'syncDiscoveredProbes must not overwrite valid user-edited edge endpoints');
 assert.match(html, /data-swap-edge/, 'edge quick editor must support one-click direction swap');
+assert.match(html, /data-allow-private-ips/, 'frontend must expose allowPrivateIps admin toggle');
+assert.match(html, /\/api\/probes\/settings/, 'frontend must persist settings via /api/probes/settings');
 console.log('[OK] frontend audit fix assertions passed');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host

@@ -22,6 +22,9 @@ INSECURE_TLS = os.environ.get("TOPO_INSECURE_TLS", "0") == "1"
 DNS_TTL, DNS_STALE_MAX = 60.0, 300.0
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+RFC1918_NETS = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16"))
+ULA_NET = ipaddress.ip_network("fc00::/7")
+_allow_private = not BLOCK_PRIVATE
 
 running = True
 def _stop(_s, _f):
@@ -36,8 +39,7 @@ _res_lock, _inflight_lock = threading.Lock(), threading.Lock()
 _pending_results, _inflight = {}, set()
 
 def _is_blocked_ip(addr: str) -> bool:
-    if not BLOCK_PRIVATE:
-        return False
+    allow_priv = (not BLOCK_PRIVATE) or _allow_private
     try:
         ip = ipaddress.ip_address(addr)
         for attr in ("ipv4_mapped", "sixtofour"):
@@ -47,11 +49,18 @@ def _is_blocked_ip(addr: str) -> bool:
         teredo = getattr(ip, "teredo", None)
         if isinstance(teredo, tuple) and any(sub is not None and _is_blocked_ip(str(sub)) for sub in teredo):
             return True
-        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-            return True
-        if ip.version == 4 and ip in CGNAT_NET:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
             return True
         if ip.version == 6 and any(ip in net for net in NAT64_NETS):
+            return True
+        if allow_priv:
+            if ip.version == 4 and (ip in CGNAT_NET or any(ip in net for net in RFC1918_NETS)):
+                return False
+            if ip.version == 6 and ip in ULA_NET:
+                return False
+        if not ip.is_global or ip.is_private:
+            return True
+        if ip.version == 4 and ip in CGNAT_NET:
             return True
         return False
     except ValueError:
@@ -279,6 +288,13 @@ def main():
                 st, hdrs, raw = client._req("GET", "/api/agent/desired", extra_headers={"If-None-Match": etag} if etag else None)
                 if st == 200:
                     data = json.loads(raw.decode("utf-8"))
+                    global _allow_private
+                    new_allow = (not BLOCK_PRIVATE) or bool(data.get("allowPrivateIps"))
+                    if new_allow != _allow_private:
+                        _allow_private = new_allow
+                        with _dns_lock:
+                            _dns_cache.clear()
+                        _blocked_warned.clear()
                     new_jobs = data.get("probes") or []
                     old_next = {j["key"]: j.get("next_run", now) for j in jobs}
                     for j in new_jobs:

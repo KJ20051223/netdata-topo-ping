@@ -28,6 +28,9 @@ DNS_STALE_MAX = 300.0
 MAX_WORKERS = max(6, min(32, int(os.environ.get("LIGHT_PROBE_WORKERS", "12"))))
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+RFC1918_NETS = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16"))
+ULA_NET = ipaddress.ip_network("fc00::/7")
+_allow_private = not BLOCK_PRIVATE
 
 running, reload_flag = True, False
 _stdout_lock = threading.Lock()
@@ -134,9 +137,18 @@ def parse_simple_yaml_jobs(path: str):
 _dns_cache = {}
 _dns_lock = threading.Lock()
 
+def _read_allow_private_marker() -> bool:
+    for p in (PORTCHECK_CONF, PING_CONF):
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                if "# TOPO-ALLOW-PRIVATE: 1" in f.read(65536):
+                    return True
+        except OSError:
+            pass
+    return False
+
 def _is_blocked_ip(addr: str) -> bool:
-    if not BLOCK_PRIVATE:
-        return False
+    allow_priv = (not BLOCK_PRIVATE) or _allow_private
     try:
         ip = ipaddress.ip_address(addr)
         for attr in ("ipv4_mapped", "sixtofour"):
@@ -146,11 +158,18 @@ def _is_blocked_ip(addr: str) -> bool:
         teredo = getattr(ip, "teredo", None)
         if isinstance(teredo, tuple) and any(sub is not None and _is_blocked_ip(str(sub)) for sub in teredo):
             return True
-        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-            return True
-        if ip.version == 4 and ip in CGNAT_NET:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
             return True
         if ip.version == 6 and any(ip in net for net in NAT64_NETS):
+            return True
+        if allow_priv:
+            if ip.version == 4 and (ip in CGNAT_NET or any(ip in net for net in RFC1918_NETS)):
+                return False
+            if ip.version == 6 and ip in ULA_NET:
+                return False
+        if not ip.is_global or ip.is_private:
+            return True
+        if ip.version == 4 and ip in CGNAT_NET:
             return True
         return False
     except ValueError:
@@ -346,8 +365,9 @@ def _run_ping(name, host, hid, cnt, timeout, interval, seq, inflight, key):
             inflight.discard(key)
 
 def main():
-    global reload_flag
+    global reload_flag, _allow_private
     emitted, inflight = {}, set()
+    _allow_private = (not BLOCK_PRIVATE) or _read_allow_private_marker()
     pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
     if not emit_charts(pc_jobs, ping_jobs, emitted):
         return
@@ -359,6 +379,10 @@ def main():
     while running:
         if reload_flag:
             reload_flag = False
+            _allow_private = (not BLOCK_PRIVATE) or _read_allow_private_marker()
+            with _dns_lock:
+                _dns_cache.clear()
+            _blocked_warned.clear()
             pc_jobs, ping_jobs = parse_simple_yaml_jobs(PORTCHECK_CONF), parse_simple_yaml_jobs(PING_CONF)
             if not emit_charts(pc_jobs, ping_jobs, emitted):
                 break

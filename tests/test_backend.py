@@ -235,6 +235,29 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         self.assertEqual(pub[0]["type"], "agent")
         self.assertFalse(pub[0]["online"])
 
+    def test_allow_private_ips_toggle_allows_rfc1918_and_still_blocks_loopback_metadata(self):
+        import importlib.util
+        allowed_priv = ("10.0.0.1", "172.16.1.2", "192.168.100.1", "100.64.1.2", "fd00::1")
+        always_blocked = ("127.0.0.1", "::1", "::ffff:127.0.0.1", "169.254.169.254", "::ffff:169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "64:ff9b::127.0.0.1", "2002:7f00:1::1")
+        for addr in allowed_priv:
+            self.assertTrue(probe_api.is_forbidden_ip(ipaddress.ip_address(addr), allow_private=False), f"Default should block {addr}")
+            self.assertFalse(probe_api.is_forbidden_ip(ipaddress.ip_address(addr), allow_private=True), f"Opt-in should allow {addr}")
+        for addr in always_blocked:
+            self.assertTrue(probe_api.is_forbidden_ip(ipaddress.ip_address(addr), allow_private=True), f"Must ALWAYS block {addr}")
+        blk = probe_api.render_portcheck_block([], allow_private=True)
+        self.assertIn("# TOPO-ALLOW-PRIVATE: 1", blk)
+        spec = importlib.util.spec_from_file_location("topo_agent_mod", ROOT / "agent" / "topo_agent.py")
+        amod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(amod)
+        amod._allow_private = True
+        try:
+            for addr in allowed_priv:
+                self.assertFalse(amod._is_blocked_ip(addr), f"topo_agent opt-in should allow {addr}")
+            for addr in always_blocked:
+                self.assertTrue(amod._is_blocked_ip(addr), f"topo_agent must ALWAYS block {addr}")
+        finally:
+            amod._allow_private = False
+
 
 if __name__ == "__main__":
     unittest.main()

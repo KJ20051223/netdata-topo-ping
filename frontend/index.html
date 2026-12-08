@@ -1349,6 +1349,7 @@
       adminUnlocked = true; probeMgr.token = tok; probeMgr.status = 'ready';
       probeMgr.agents = Array.isArray(data.agents) ? data.agents : [];
       probeMgr.probes = Array.isArray(data.probes) ? data.probes : [];
+      probeMgr.settings = {allowPrivateIps: Boolean(data.settings?.allowPrivateIps)};
       probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
       try { sessionStorage.setItem(TOKEN_KEY, tok); } catch {}
       const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi();
@@ -3509,8 +3510,32 @@
   function bindTrafficChartEvents() { bindChartScrub(byId('traffic-plot'), byId('traffic-canvas'), trafficChartState, drawTrafficChart); }
   const probeMgr = {
     token: (() => { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } })(),
-    status: 'idle', msg: '', agents: [], probes: [], confirmDel: null, newCmd: null, draft: null
+    status: 'idle', msg: '', agents: [], probes: [], settings: {allowPrivateIps: false}, confirmDel: null, newCmd: null, draft: null
   };
+
+  async function updateBackendSettings(patch) {
+    if (standalone || !isAdminUnlocked()) return;
+    const prev = {...probeMgr.settings};
+    probeMgr.settings = {...probeMgr.settings, ...patch};
+    probeMgr.msg = '正在保存服务端安全设置…'; renderEditor();
+    try {
+      const res = await fetch('/api/probes/settings', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+        body: JSON.stringify(probeMgr.settings)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      probeMgr.settings = {allowPrivateIps: Boolean(data.settings?.allowPrivateIps)};
+      probeMgr.msg = probeMgr.settings.allowPrivateIps
+        ? '已开启内网 IP 探测（10/172.16/192.168/100.64 段，仍永久禁止 127.x 与 169.254 云元数据）'
+        : '已关闭内网 IP 探测（仅允许公网目标）';
+    } catch (err) {
+      probeMgr.settings = prev;
+      probeMgr.msg = '保存设置失败：' + (err.message || err);
+    }
+    renderEditor();
+  }
 
   async function createBackendAgent(payload) {
     probeMgr.msg = '正在生成节点接入凭证…'; renderEditor();
@@ -3590,6 +3615,7 @@
         probeMgr.status = 'ready';
         probeMgr.agents = Array.isArray(data.agents) ? data.agents : [];
         probeMgr.probes = Array.isArray(data.probes) ? data.probes : [];
+        probeMgr.settings = {allowPrivateIps: Boolean(data.settings?.allowPrivateIps)};
         probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
         if (probeMgr.token) sessionStorage.setItem(TOKEN_KEY, probeMgr.token);
       }
@@ -3849,8 +3875,9 @@
         </div>
         <div class="ed-row">
           <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
-          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
+          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="entry"${draft?.role === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
         </div>
+        <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.76rem">允许探测内网 IP（IEPL / IX / Tailscale / 局域网）</strong><small>放行 10/172.16/192.168/100.64 段并自动同步所有子机；永久禁止 127.0.0.1 与 169.254 云元数据</small></span><input type="checkbox" data-allow-private-ips${probeMgr.settings?.allowPrivateIps ? ' checked' : ''}></label>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
           <button type="submit" class="btn btn-primary btn-xs">+ 添加并开始测试</button>
@@ -3952,6 +3979,7 @@
       <label class="switch-row"><span><strong>自动发现新增探测</strong><small>Netdata 新增 portcheck/ping 时自动加入画布</small></span><input type="checkbox" id="set-autodiscover"${config.settings.autoDiscover ? ' checked' : ''}></label>
       <label class="switch-row"><span><strong>自动隐藏已移除探测</strong><small>Netdata 移除探测后自动从画布隐藏</small></span><input type="checkbox" id="set-autohide"${config.settings.autoHideRemoved ? ' checked' : ''}></label>
       <label class="switch-row"><span><strong>下方显示探测明细卡片</strong><small>在画布下方展示活跃链路速览</small></span><input type="checkbox" id="set-showlist"${config.settings.showList ? ' checked' : ''}></label>
+      ${!standalone ? `<label class="switch-row"><span><strong>允许探测内网 IP（IEPL / IX / Tailscale / 局域网）</strong><small>默认关闭防 SSRF；开启后放行 10/172.16/192.168/100.64 段并自动同步至主控与子机，仍永久禁止 127.x 与 169.254 云元数据</small></span><input type="checkbox" data-allow-private-ips${probeMgr.settings?.allowPrivateIps ? ' checked' : ''}></label>` : ''}
       <div class="ed-form" style="margin-top:2px">
         <div style="font-size:.84rem;font-weight:600">JSON 配置备份 / 导入</div>
         <div class="field"><textarea id="cfg-json" rows="6" style="font:12px/1.45 var(--mono)">${esc(JSON.stringify(config, null, 2))}</textarea></div>
@@ -4129,6 +4157,9 @@
     if (setAuto) setAuto.onchange = () => { config.settings.autoDiscover = setAuto.checked; saveConfig(); syncDiscoveredProbes(discoveredKeys); renderAll(true); };
     if (setHide) setHide.onchange = () => { config.settings.autoHideRemoved = setHide.checked; saveConfig(); renderAll(true); };
     if (setList) setList.onchange = () => { config.settings.showList = setList.checked; saveConfig(); renderAll(); };
+    host.querySelectorAll('[data-allow-private-ips]').forEach(chk => chk.onchange = () => {
+      void updateBackendSettings({allowPrivateIps: chk.checked});
+    });
     const expHtml = byId('cfg-export-html'), shareUrl = byId('cfg-share-url'), pubMsg = byId('pub-msg');
     if (expHtml) expHtml.onclick = () => {
       exportBakedHtml();

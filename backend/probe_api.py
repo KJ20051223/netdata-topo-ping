@@ -14,6 +14,8 @@ AGENTS_FILE = DATA_DIR / "agents.json"
 PROBES_FILE = DATA_DIR / "probes.json"
 TOPO_FILE = DATA_DIR / "topology.json"
 TRAFFIC_FILE = DATA_DIR / "traffic_totals.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+ALLOW_PRIVATE_IPS_ENV = os.environ.get("ALLOW_PRIVATE_IPS", "0") == "1"
 _DEFAULT_METRICS_PATH = "/run/netdata-topo-api/agent_metrics.json" if Path("/run/netdata-topo-api").is_dir() else str(DATA_DIR / "agent_metrics.json")
 AGENT_METRICS_FILE = Path(os.environ.get("AGENT_METRICS_FILE", _DEFAULT_METRICS_PATH))
 TRAFFIC_LOCK = threading.Lock()
@@ -82,34 +84,50 @@ def save_json(path: Path, obj, mode: int = 0o600):
 
 
 NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+RFC1918_NETS = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16"))
+ULA_NET = ipaddress.ip_network("fc00::/7")
 
 
-def is_forbidden_ip(ip) -> bool:
+def load_settings() -> dict:
+    raw = load_json(SETTINGS_FILE, {})
+    allow_priv = raw.get("allowPrivateIps") if isinstance(raw, dict) and "allowPrivateIps" in raw else ALLOW_PRIVATE_IPS_ENV
+    return {"allowPrivateIps": bool(allow_priv)}
+
+
+def is_forbidden_ip(ip, allow_private: bool = False) -> bool:
     for attr in ("ipv4_mapped", "sixtofour"):
         sub = getattr(ip, attr, None)
-        if sub is not None and is_forbidden_ip(sub):
+        if sub is not None and is_forbidden_ip(sub, allow_private=allow_private):
             return True
     teredo = getattr(ip, "teredo", None)
     if isinstance(teredo, tuple):
         for sub in teredo:
-            if sub is not None and is_forbidden_ip(sub):
+            if sub is not None and is_forbidden_ip(sub, allow_private=allow_private):
                 return True
-    if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        return True
-    if ip.version == 4 and ip in CGNAT_NET:
+    # Always block loopback, link-local (incl. 169.254.169.254 cloud metadata), unspecified, multicast, reserved, NAT64
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         return True
     if ip.version == 6 and any(ip in net for net in NAT64_NETS):
+        return True
+    if allow_private:
+        if ip.version == 4 and (ip in CGNAT_NET or any(ip in net for net in RFC1918_NETS)):
+            return False
+        if ip.version == 6 and ip in ULA_NET:
+            return False
+    if not ip.is_global or ip.is_private:
+        return True
+    if ip.version == 4 and ip in CGNAT_NET:
         return True
     return False
 
 
-def validate_host(host: str) -> str:
+def validate_host(host: str, allow_private: bool = False) -> str:
     h = (host or "").strip()
     if not h or len(h) > 253 or any(c.isspace() for c in h):
         raise ValueError("Invalid target host")
     try:
         ip = ipaddress.ip_address(h)
-        if is_forbidden_ip(ip):
+        if is_forbidden_ip(ip, allow_private=allow_private):
             raise ValueError("Private, loopback, or reserved IP addresses are not allowed")
         return str(ip)
     except ValueError as err:
@@ -123,10 +141,10 @@ def validate_host(host: str) -> str:
         raise ValueError("Domain could not be resolved")
     for info in infos:
         resolved = ipaddress.ip_address(info[4][0])
-        if is_forbidden_ip(resolved):
+        if is_forbidden_ip(resolved, allow_private=allow_private):
             raise ValueError("Domain resolves to a private or reserved IP")
     return h
-def validate_probe(body: dict, agents: list) -> dict:
+def validate_probe(body: dict, agents: list, allow_private: bool = False) -> dict:
     key = str(body.get("key", "")).strip()
     if not KEY_RE.match(key):
         raise ValueError("key must be 2-40 chars [a-zA-Z0-9_-]")
@@ -136,7 +154,7 @@ def validate_probe(body: dict, agents: list) -> dict:
     mode = str(body.get("mode", "tcp_only")).strip().lower()
     if mode not in ("tcp", "tcp_only", "icmp"):
         raise ValueError("mode must be tcp, tcp_only, or icmp")
-    host = validate_host(body.get("host", ""))
+    host = validate_host(body.get("host", ""), allow_private=allow_private)
     port = None
     if mode in ("tcp", "tcp_only"):
         try:
@@ -153,8 +171,10 @@ def validate_probe(body: dict, agents: list) -> dict:
     return {"key": key, "agent": agent, "mode": mode, "host": host, "port": port, "name": name, "role": role, "flag": flag}
 
 
-def render_portcheck_block(probes: list) -> str:
+def render_portcheck_block(probes: list, allow_private: bool = False) -> str:
     lines = [START_MARK]
+    if allow_private:
+        lines.append("# TOPO-ALLOW-PRIVATE: 1")
     for p in probes:
         if p["mode"] not in ("tcp", "tcp_only"):
             continue
@@ -169,8 +189,10 @@ def render_portcheck_block(probes: list) -> str:
     return "\n".join(lines)
 
 
-def render_ping_block(probes: list) -> str:
+def render_ping_block(probes: list, allow_private: bool = False) -> str:
     lines = [START_MARK]
+    if allow_private:
+        lines.append("# TOPO-ALLOW-PRIVATE: 1")
     for p in probes:
         if p["mode"] == "tcp_only":
             continue
@@ -258,9 +280,10 @@ def sync_agent(agent: dict, all_probes: list, check_key: str = None):
         return
     mine = [p for p in all_probes if p["agent"] == agent["id"]]
     cfg_dir = agent.get("netdata_dir", "/etc/netdata/go.d").rstrip("/")
+    allow_priv = load_settings()["allowPrivateIps"]
     files = {
-        f"{cfg_dir}/portcheck.conf": render_portcheck_block(mine),
-        f"{cfg_dir}/ping.conf": render_ping_block(mine),
+        f"{cfg_dir}/portcheck.conf": render_portcheck_block(mine, allow_private=allow_priv),
+        f"{cfg_dir}/ping.conf": render_ping_block(mine, allow_private=allow_priv),
     }
     is_local = agent.get("type", "local") == "local" or not agent.get("ssh")
     base = [] if is_local else ssh_cmd(agent)
@@ -690,11 +713,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         with LOCK:
             probes = load_json(PROBES_FILE, [])
+            allow_priv = load_settings()["allowPrivateIps"]
         mine = [{
             "key": p["key"], "mode": p.get("mode", "tcp"), "host": p["host"],
             "port": p.get("port"), "interval": int(p.get("interval", 1)), "packets": int(p.get("packets", 3))
         } for p in probes if p.get("agent") == agent["id"]]
-        raw = json.dumps({"ok": True, "agentId": agent["id"], "probes": mine}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = json.dumps({"ok": True, "agentId": agent["id"], "allowPrivateIps": allow_priv, "probes": mine}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         etag = '"' + hashlib.sha256(raw).hexdigest()[:16] + '"'
         if (self.headers.get("If-None-Match") or "").strip() == etag:
             self.send_response(304)
@@ -859,7 +883,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         with LOCK:
             agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
-        self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": probes})
+            settings = load_settings()
+        self.send_json(200, {"ok": True, "agents": public_agents(agents), "probes": probes, "settings": settings})
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -902,6 +927,20 @@ class Handler(BaseHTTPRequestHandler):
                 agents.append(entry)
                 save_json(AGENTS_FILE, agents)
             return self.send_json(200, {"ok": True, "agent": public_agents([entry])[0], "agentToken": raw_tok})
+        if path == "/api/probes/settings":
+            allow_priv = bool(body.get("allowPrivateIps"))
+            new_st = {"allowPrivateIps": allow_priv}
+            with SYNC_LOCK:
+                with LOCK:
+                    save_json(SETTINGS_FILE, new_st)
+                    agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
+                for a in agents:
+                    if a.get("type", "local") != "agent":
+                        try:
+                            sync_agent(a, probes)
+                        except Exception as err:
+                            sys.stderr.write(f"[netdata-topo-api] settings sync warn ({a.get('id')}): {err}\n")
+            return self.send_json(200, {"ok": True, "settings": new_st})
         if path == "/api/probes/traffic/reset":
             global _TRAFFIC_MEM
             now_ts = int(time.time())
@@ -935,7 +974,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with LOCK:
                 agents_snap = load_json(AGENTS_FILE, [])
-            probe = validate_probe(body, agents_snap)
+                allow_priv = load_settings()["allowPrivateIps"]
+            probe = validate_probe(body, agents_snap, allow_private=allow_priv)
             with SYNC_LOCK:
                 with LOCK:
                     agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
