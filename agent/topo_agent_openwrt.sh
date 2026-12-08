@@ -81,43 +81,31 @@ sync_nft_acct() {
   command -v nft >/dev/null 2>&1 || return 0
   [ "${LINK_ACCT:-1}" = "0" ] && return 0
   local nf="$TMP_DIR/sr_acct.nft"
-  {
-    echo "table inet sr_acct {"
-    while IFS="$(printf '\t')" read -r k _m h _p; do
-      [ -z "$k" ] && continue
-      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
-      local ck
-      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
-      echo "  counter c_${ck}_in {}"
-      echo "  counter c_${ck}_out {}"
-    done < "$TMP_DIR/jobs.tsv"
-    echo "  chain acct_out { type filter hook output priority filter - 10; policy accept;"
-    while IFS="$(printf '\t')" read -r k _m h _p; do
-      [ -z "$k" ] && continue
-      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
-      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
-      echo "    ip daddr ${h} counter name \"c_${ck}_in\""
-    done < "$TMP_DIR/jobs.tsv"
-    echo "  }"
-    echo "  chain acct_in { type filter hook input priority filter - 10; policy accept;"
-    while IFS="$(printf '\t')" read -r k _m h _p; do
-      [ -z "$k" ] && continue
-      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
-      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
-      echo "    ip saddr ${h} counter name \"c_${ck}_out\""
-    done < "$TMP_DIR/jobs.tsv"
-    echo "  }"
-    echo "  chain acct_fwd { type filter hook forward priority filter - 10; policy accept;"
-    while IFS="$(printf '\t')" read -r k _m h _p; do
-      [ -z "$k" ] && continue
-      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
-      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
-      echo "    ip daddr ${h} counter name \"c_${ck}_in\""
-      echo "    ip saddr ${h} counter name \"c_${ck}_out\""
-    done < "$TMP_DIR/jobs.tsv"
-    echo "  }"
-    echo "}"
-  } > "$nf"
+  local om="" im=""
+  if [ -n "$IFACE" ]; then
+    om="oifname \"${IFACE}\" "
+    im="iifname \"${IFACE}\" "
+  fi
+  awk -v om="$om" -v im="$im" '
+    BEGIN { print "table inet sr_acct {" }
+    $1 != "" && $3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+      k=$1; h=$3;
+      if (h in seen) next;
+      seen[h]=1;
+      ck=k; gsub(/[^A-Za-z0-9_]/, "_", ck);
+      printf "  counter c_%s_in {}\n  counter c_%s_out {}\n", ck, ck;
+      if (n++) { mo = mo ", "; mi = mi ", " }
+      mo = mo sprintf("%s : \"c_%s_in\"", h, ck);
+      mi = mi sprintf("%s : \"c_%s_out\"", h, ck);
+    }
+    END {
+      if (n > 0) {
+        printf "  chain acct_out { type filter hook postrouting priority filter + 20; policy accept;\n    %scounter name ip daddr map { %s }\n  }\n", om, mo;
+        printf "  chain acct_in { type filter hook prerouting priority filter + 20; policy accept;\n    %scounter name ip saddr map { %s }\n  }\n", im, mi;
+      }
+      print "}"
+    }
+  ' "$TMP_DIR/jobs.tsv" > "$nf"
   if ! cmp -s "$nf" "$TMP_DIR/sr_acct.applied" 2>/dev/null || ! nft list table inet sr_acct >/dev/null 2>&1; then
     nft delete table inet sr_acct 2>/dev/null || true
     if nft -f "$nf" 2>/dev/null; then
