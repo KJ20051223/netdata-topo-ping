@@ -39,6 +39,8 @@ assert.match(html, /data-move-mini/, 'mini-grid must support touch-friendly manu
 assert.match(html, /function reorderEdgeOrder/, 'mini-grid and editor must share edge reorder logic');
 assert.match(html, /item\.staticMs\s*=/, 'normalizeConfig must preserve staticMs');
 assert.match(html, /name="staticMs"/, 'static edge form must expose staticMs input');
+assert.match(html, /let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;/, 'computeLayout must compute tight bounds from actual node positions');
+assert.match(html, /const nw = 138, nh = 54,/, 'computeLayout must use compact mobile vertical card dimensions');
 console.log('[OK] frontend audit fix assertions passed');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host

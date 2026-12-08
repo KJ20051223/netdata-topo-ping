@@ -503,29 +503,30 @@
   }
   @media (max-width: 680px) {
     .wrap { width: calc(100% - 20px); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-    .top-inner { min-height: 0; gap: 8px; padding-block: 8px; }
+    .top-inner { min-height: 0; gap: 6px; padding-block: 6px; }
     .brand { gap: 8px; }
-    .brand-mark { width: 30px; height: 30px; border-radius: 8px; }
-    .brand-title { font-size: .9rem; }
+    .brand-mark { width: 28px; height: 28px; border-radius: 8px; }
+    .brand-title { font-size: .88rem; }
     .brand-sub { display: none; }
     .top-actions { width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; gap: 6px; padding-bottom: 2px; }
     .top-actions::-webkit-scrollbar, .stats-strip::-webkit-scrollbar, .filter-bar::-webkit-scrollbar { display: none; }
     .top-actions > *, .stats-strip > *, .filter-bar > * { flex: none; }
-    .btn { min-height: 34px; padding: 0 10px; font-size: .78rem; }
-    .conn-pill { padding: 4px 9px; font-size: .74rem; }
-    main { padding: 12px 0 calc(28px + env(safe-area-inset-bottom)); }
-    .status-bar { gap: 8px; margin-bottom: 10px; }
+    .btn { min-height: 32px; padding: 0 9px; font-size: .76rem; }
+    .conn-pill { padding: 4px 8px; font-size: .74rem; }
+    main { padding: 8px 0 calc(24px + env(safe-area-inset-bottom)); }
+    .status-bar { gap: 8px; margin-bottom: 8px; }
     .stats-strip { width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; }
     .stat-chip { padding: 4px 9px; font-size: .74rem; }
     .meta-line { font-size: .73rem; gap: 6px; }
-    .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; margin-bottom: 10px; }
-    .topo-stage { height: clamp(410px, 56dvh, 580px); min-height: 390px; border-radius: 14px; }
+    .filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; margin-bottom: 7px; gap: 5px; }
+    .filter-chip { padding: 4px 10px; font-size: .74rem; min-height: 28px; }
+    .topo-stage { height: clamp(450px, 68dvh, 660px); min-height: 410px; border-radius: 14px; }
     .topo-hud-top { top: 8px; left: 8px; right: 8px; justify-content: flex-end; }
     #topo-hint, .topo-legend { display: none; }
     .topo-hud-right { gap: 5px; }
     .hud-btn { padding: 4px 9px; font-size: .72rem; }
-    .topo-controls { right: 8px; bottom: 8px; gap: 4px; padding: 3px; }
-    .topo-controls button { width: 34px; height: 34px; }
+    .topo-controls { right: 8px; bottom: 8px; gap: 3px; padding: 3px; }
+    .topo-controls button { width: 32px; height: 32px; }
     .canvas-pop { width: min(260px, calc(100% - 16px)); }
     .list-grid { grid-template-columns: 1fr; gap: 10px; }
     .drawer {
@@ -817,12 +818,24 @@
   [data-theme="light"] .mobile-view-tabs button[aria-pressed="true"] { background: #dce9ea; color: #08745e; }
   .metric-lbl { white-space: nowrap; }
   @media (max-width: 680px) {
+    .telemetry-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 8px; border-radius: 10px; }
+    .kpi-cell { padding: 6px 5px; gap: 2px; border-top: 0 !important; border-left: 1px solid var(--line) !important; }
+    .kpi-cell:first-child { border-left: 0 !important; }
+    .kpi-cell:nth-child(5) {
+      grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 5px 10px; border-left: 0 !important; border-top: 1px solid var(--line) !important;
+    }
+    .kpi-cell:nth-child(5) .kpi-sub { display: inline !important; font-size: .68rem; }
+    .kpi-sub, .kpi-spark, .kpi-scope-tag, .kpi-lbl svg { display: none !important; }
+    .kpi-lbl { font-size: .64rem; }
+    .kpi-val { font-size: .88rem; }
+    .kpi-val small { font-size: .64rem; margin-left: 1px; }
     #connection-label { display: none; }
     .conn-pill { padding: 5px 8px; }
     .seg button { padding: 0 7px; font-size: .74rem; }
     .theme-seg button { padding: 0 7px; }
     #btn-admin-auth { padding: 0 8px; font-size: .74rem; }
-    .mobile-view-tabs { display: flex; }
+    .mobile-view-tabs { display: flex; margin-bottom: 8px; }
     .status-bar { display: none; }
     .app[data-mview="topo"] .route-rail, .app[data-mview="topo"] .list-section { display: none; }
     .app[data-mview="routes"] .topo-stage, .app[data-mview="routes"] .filter-bar, .app[data-mview="routes"] .mobile-focus-bar, .app[data-mview="routes"] .list-section, .app[data-mview="routes"] .telemetry-bar { display: none; }
@@ -832,6 +845,11 @@
     .app[data-mview="routes"] .rail-path { font-size: .88rem; }
     .app[data-mview="routes"] .rail-ms { font-size: .98rem; }
     .app[data-mview="list"] .topo-workspace, .app[data-mview="list"] .filter-bar, .app[data-mview="list"] .mobile-focus-bar { display: none; }
+  }
+  @media (max-width: 520px) {
+    #share, #toggle-route-tag, #topo-count { display: none !important; }
+    .brand-title { font-size: .85rem; }
+    .kpi-val { font-size: .82rem; }
   }
 </style>
 </head>
@@ -2298,26 +2316,28 @@
     nodes.forEach(n => layers[rank.get(n.id)].push(n));
     const pos = new Map();
     if (vertical) {
-      const vPadX = 28, vPadY = 44, vGapX = 24, vGapY = 112;
+      const nw = 138, nh = 54, vPadX = 8, vPadY = 14, vGapX = 10, vGapY = 98;
       const maxCols = Math.max(1, ...layers.map(l => l.length));
-      const totalW = maxCols * NODE_W + Math.max(0, maxCols - 1) * vGapX;
-      let minX = 0, minY = 0, maxX = totalW + vPadX * 2, maxY = vPadY * 2 + (maxRank + 1) * NODE_H + maxRank * vGapY;
+      const totalW = maxCols * nw + Math.max(0, maxCols - 1) * vGapX;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       layers.forEach((tier, r) => {
-        const tierW = tier.length * NODE_W + Math.max(0, tier.length - 1) * vGapX;
+        const tierW = tier.length * nw + Math.max(0, tier.length - 1) * vGapX;
         const startX = vPadX + (totalW - tierW) / 2;
-        const y = vPadY + r * (NODE_H + vGapY);
+        const y = vPadY + r * (nh + vGapY);
         tier.forEach((node, c) => {
-          const x = startX + c * (NODE_W + vGapX);
+          const x = startX + c * (nw + vGapX);
           pos.set(node.id, {x, y, col: r, row: c});
           minX = Math.min(minX, x - vPadX); minY = Math.min(minY, y - vPadY);
-          maxX = Math.max(maxX, x + NODE_W + vPadX); maxY = Math.max(maxY, y + NODE_H + vPadY);
+          maxX = Math.max(maxX, x + nw + vPadX); maxY = Math.max(maxY, y + nh + vPadY);
         });
       });
-      return {pos, minX, minY, vertical: true, width: Math.max(maxX - minX, 320), height: Math.max(maxY - minY, 420)};
+      if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 280; maxY = 320; }
+      return {pos, minX, minY, nw, nh, vertical: true, width: Math.max(maxX - minX, 260), height: Math.max(maxY - minY, 260)};
     }
     const maxRows = Math.max(1, ...layers.map(l => l.length));
     const totalH = maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP;
-    let minX = 0, minY = 0, maxX = PAD_X * 2 + (maxRank + 1) * NODE_W + maxRank * COL_GAP, maxY = Math.max(totalH + PAD_Y * 2, 340);
+    const bPadX = 24, bPadY = 20;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     layers.forEach((col, c) => {
       const colH = col.length * NODE_H + Math.max(0, col.length - 1) * ROW_GAP;
       const startY = PAD_Y + (totalH - colH) / 2;
@@ -2327,11 +2347,12 @@
         const x = hasCustom ? node.x : autoX;
         const y = hasCustom ? node.y : startY + r * (NODE_H + ROW_GAP);
         pos.set(node.id, {x, y, col: c, row: r});
-        minX = Math.min(minX, x - PAD_X); minY = Math.min(minY, y - PAD_Y);
-        maxX = Math.max(maxX, x + NODE_W + PAD_X); maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+        minX = Math.min(minX, x - bPadX); minY = Math.min(minY, y - bPadY);
+        maxX = Math.max(maxX, x + NODE_W + bPadX); maxY = Math.max(maxY, y + NODE_H + bPadY);
       });
     });
-    return {pos, minX, minY, vertical: false, width: Math.max(maxX - minX, 640), height: Math.max(maxY - minY, 340)};
+    if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 640; maxY = 340; }
+    return {pos, minX, minY, nw: NODE_W, nh: NODE_H, vertical: false, width: Math.max(maxX - minX, 360), height: Math.max(maxY - minY, 220)};
   }
 
   function buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style) {
@@ -2395,10 +2416,13 @@
     return {d, pointAt};
   }
 
-  function placePillsOnCurves(edgeModels) {
+  function placePillsOnCurves(edgeModels, vertical = false) {
     const samples = edgeModels.map(em => Array.from({length:19}, (_, k) => em.geom.pointAt((k + 1) / 20)));
     const placed = [];
-    const candidates = [0.5, 0.36, 0.64, 0.28, 0.72, 0.22, 0.78, 0.42, 0.58];
+    const candidates = vertical
+      ? [0.5, 0.32, 0.68, 0.23, 0.77, 0.41, 0.59, 0.18, 0.82]
+      : [0.5, 0.36, 0.64, 0.28, 0.72, 0.22, 0.78, 0.42, 0.58];
+    const dxLim = vertical ? 58 : 92, dyLim = vertical ? 32 : 32;
     edgeModels.forEach((em, idx) => {
       let best = {score:-Infinity, pt:em.geom.pointAt(0.5)};
       for (const t of candidates) {
@@ -2414,7 +2438,7 @@
         let pillPenalty = 0;
         for (const p of placed) {
           const dx = Math.abs(pt.x - p.x), dy = Math.abs(pt.y - p.y);
-          if (dx < 92 && dy < 32) pillPenalty += 500 - (dx + dy * 2);
+          if (dx < dxLim && dy < dyLim) pillPenalty += 500 - (dx + dy * 2);
         }
         const score = Math.min(minOtherLine, 48) * 3 - pillPenalty - Math.abs(t - 0.5) * 26;
         if (score > best.score) best = {score, pt};
@@ -2482,11 +2506,12 @@
     outGroups.forEach(list => sortByOther(list, 'to'));
     inGroups.forEach(list => sortByOther(list, 'from'));
 
+    const nw = layout.nw || NODE_W, nh = layout.nh || NODE_H;
     const portOffset = (list, g, base, maxSpread) => {
       const n = list.length;
       if (n <= 1) return base;
       const idx = list.indexOf(g);
-      const spread = Math.min(maxSpread, (n - 1) * (layout.vertical ? 28 : 14));
+      const spread = Math.min(maxSpread, (n - 1) * (layout.vertical ? 20 : 14));
       return base - spread / 2 + (spread * idx) / (n - 1);
     };
 
@@ -2518,10 +2543,16 @@
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const style = config.settings.edgeStyle || 'curve';
     const showRouteTag = Boolean(config.settings.showRouteTag);
+    const shortRate = kbps => {
+      if (!Number.isFinite(kbps) || kbps < 0.05) return '0K';
+      if (kbps >= 1e6) return (kbps / 1e6).toFixed(1).replace(/\.0$/, '') + 'G';
+      if (kbps >= 1000) return (kbps / 1000).toFixed(kbps >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'M';
+      return Math.round(kbps) + 'K';
+    };
     const structSig = [
-      isLightTheme() ? 'L' : 'D', style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
+      isLightTheme() ? 'L' : 'D', style, showRouteTag, canvasEditMode, Boolean(layout.vertical), `${nw}x${nh}`, activeFilter || '',
       nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n))}|${isDeviceUser(n) ? 1 : 0}`).join(';'),
-      groups.map(g => `${g.id}|${g.items.length}`).join(';')
+      groups.map(g => `${g.id}|${g.items.length}|${layout.vertical && resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to)) ? 1 : 0}`).join(';')
     ].join('#');
 
     const flowRateSpec = kbps => {
@@ -2588,10 +2619,14 @@
         const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
         const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
         const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
+        const vTrafficText = edgeTraffic ? shortRate(edgeTraffic.totalKbps) : '';
         const fromName = nodeMap.get(g.from)?.name || g.from, toName = nodeMap.get(g.to)?.name || g.to;
-        const routePrefix = showRouteTag ? `${toName.slice(0, 8)} · ` : '';
+        const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
         const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
-        const pillW = Math.max(60, fullText.length * 7.9 + 22);
+        const topText = m.rttText + multiSuffix;
+        const pillW = layout.vertical
+          ? Math.max(44, Math.max(topText.length * 6.8, vTrafficText.length * 6.2) + 14)
+          : Math.max(60, fullText.length * 7.9 + 22);
         const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
         const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
         const pathG = svg.querySelector(`.edge-g[data-edge-id="${CSS.escape(g.id)}"]`);
@@ -2609,7 +2644,7 @@
           if (rect) { rect.setAttribute('x', (-pillW / 2).toFixed(1)); rect.setAttribute('width', pillW.toFixed(1)); }
           const rttSpan = pillG.querySelector('.pill-rtt'), trSpan = pillG.querySelector('.pill-tr');
           if (rttSpan) { rttSpan.textContent = m.rttText; rttSpan.setAttribute('fill', labelColor); }
-          if (trSpan) trSpan.textContent = trafficSuffix;
+          if (trSpan) trSpan.textContent = layout.vertical ? vTrafficText : trafficSuffix;
         }
         const flowWrap = svg.querySelector(`.flow-dot-wrap[data-edge-id="${CSS.escape(g.id)}"]`);
         if (flowWrap) {
@@ -2629,9 +2664,9 @@
       if (!p1 || !p2) return null;
       const laneRatio = groups.length > 1 ? 0.28 + (0.44 * (idx % Math.min(groups.length, 5))) / Math.max(1, Math.min(groups.length, 5) - 1) : 0.5;
       if (layout.vertical) {
-        const x1 = portOffset(outGroups.get(g.from), g, p1.x + NODE_W / 2, 110);
-        const x2 = portOffset(inGroups.get(g.to), g, p2.x + NODE_W / 2, 110);
-        const y1 = p1.y + NODE_H, y2 = p2.y - 4;
+        const x1 = portOffset(outGroups.get(g.from), g, p1.x + nw / 2, nw * 0.62);
+        const x2 = portOffset(inGroups.get(g.to), g, p2.x + nw / 2, nw * 0.62);
+        const y1 = p1.y + nh, y2 = p2.y - 4;
         const geom = buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style);
         return {g, geom, m: edgeGroupMetrics(g)};
       }
@@ -2639,8 +2674,8 @@
       const y2 = portOffset(inGroups.get(g.to), g, p2.y + NODE_H / 2, 34);
       const x1 = p1.x + NODE_W, x2 = p2.x - 4;
       let bypassY = null;
-      if (p2.col - p1.col > 1) {
-        const midNodes = nodes.map(n => layout.pos.get(n.id)).filter(p => p && p.col > p1.col && p.col < p2.col);
+      if (x2 - x1 > NODE_W + 40) {
+        const midNodes = nodes.map(n => layout.pos.get(n.id)).filter(p => p && p !== p1 && p !== p2 && p.x + NODE_W > x1 + 12 && p.x < x2 - 12);
         const bandTop = Math.min(y1, y2) - 24, bandBot = Math.max(y1, y2) + 24;
         const blocks = midNodes.filter(p => p.y + NODE_H >= bandTop && p.y <= bandBot);
         if (blocks.length) {
@@ -2661,7 +2696,7 @@
       return {g, geom, m};
     }).filter(Boolean);
     viewState.bounds = {minX: layout.minX || 0, minY: minArcY, w: layout.width, h: maxArcY - minArcY};
-    placePillsOnCurves(edgeModels);
+    placePillsOnCurves(edgeModels, layout.vertical);
 
     const entriesWithUsers = new Set(groups.filter(g => nodeMap.get(g.from)?.role === 'user').map(g => g.to));
     let entryMarkup = '', edgePathMarkup = '', edgePillMarkup = '', nodeMarkup = '';
@@ -2670,8 +2705,8 @@
       if (!p) continue;
       if (node.role === 'entry' && !entriesWithUsers.has(node.id)) {
         if (layout.vertical) {
-          const cx = p.x + NODE_W / 2;
-          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 34}" r="4.5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 28} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
+          const cx = p.x + nw / 2;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 26}" r="4" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 21} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
         } else {
           const cy = p.y + NODE_H / 2;
           entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
@@ -2685,6 +2720,24 @@
       const subText = node.subtitle || ROLE_LABELS[node.role] || '';
       const hostName = matchNodeHostName(node);
       const hostTraffic = hostName ? trafficState.byHost.get(hostName) : null;
+      if (layout.vertical) {
+        const vDotX = nw - 14, vDotY = 17.5;
+        const vRing = `<circle class="status-ring" cx="${vDotX}" cy="${vDotY}" r="4.4" fill="none" stroke="${dotColor}" stroke-width="1.2"${(st === 'good' || st === 'warn' || st === 'bad') ? '' : ' style="display:none"'}/>`;
+        const vSub = hostTraffic
+          ? `<text class="node-traffic-badge" x="30" y="41.5">⇄ ${esc(formatRate(hostTraffic.totalKbps))}</text>`
+          : `<text x="30" y="41.5" fill="${pal.nodeSub}" font-size="11">${esc(subText.slice(0, 10))}</text>`;
+        nodeMarkup += `<g class="node-g${isActive ? ' active' : ''}" data-node-id="${esc(node.id)}" data-role="${esc(node.role)}" data-state="${st}" transform="translate(${p.x},${p.y})">
+          <rect class="node-box" width="${nw}" height="${nh}" rx="12" filter="url(#nodeGlow)"/>
+          <text x="10" y="21.5" fill="${pal.nodeTitle}" font-size="13.5" font-weight="640" letter-spacing="-0.01em">${esc(node.name.slice(0, 12))}</text>
+          <g transform="translate(10,31.5)">${flag}</g>
+          ${vSub}
+          ${vRing}
+          <circle class="status-halo" cx="${vDotX}" cy="${vDotY}" r="7.2" fill="${dotColor}" opacity="0.22"/>
+          <circle class="status-dot" cx="${vDotX}" cy="${vDotY}" r="4.2" fill="${dotColor}"/>
+          ${canvasEditMode ? `<circle class="port-handle" data-port-from="${esc(node.id)}" cx="${nw / 2}" cy="${nh}" r="6"><title>拖拽此圆点连接到其他节点</title></circle>` : ''}
+        </g>`;
+        continue;
+      }
       const trafficPill = hostTraffic
         ? `<g transform="translate(${NODE_W - 14},${NODE_H - 12})"><text class="node-traffic-badge" text-anchor="end">⇄ ${esc(formatRate(hostTraffic.totalKbps))}</text></g>`
         : '';
@@ -2723,11 +2776,17 @@
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
       const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
+      const vTrafficText = edgeTraffic ? shortRate(edgeTraffic.totalKbps) : '';
       const fromName = nodeMap.get(g.from)?.name || g.from;
       const toName = nodeMap.get(g.to)?.name || g.to;
-      const routePrefix = showRouteTag ? `${toName.slice(0, 8)} · ` : '';
+      const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
       const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
-      const pillW = Math.max(60, fullText.length * 7.9 + 22);
+      const topText = m.rttText + multiSuffix;
+      const isStacked = Boolean(layout.vertical && edgeTraffic);
+      const pillW = layout.vertical
+        ? Math.max(44, Math.max(topText.length * 6.8, vTrafficText.length * 6.2) + 14)
+        : Math.max(60, fullText.length * 7.9 + 22);
+      const pillH = isStacked ? 28 : layout.vertical ? 20 : 26;
       const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
       const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
       edgePathMarkup += `<g class="edge-g${isUserEdge ? ' edge-user' : ''}${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-rtt="${rttAttr}" data-route="${esc(routeTitle)}" data-state="${m.state}" data-flow="${isUserEdge ? 'idle' : flowTier(edgeTraffic)}">
@@ -2740,9 +2799,12 @@
         const mkDot = (cls, spec, kp) => `<circle class="flow-dot ${cls}" r="${spec ? spec.r : '2.4'}" opacity="${spec ? spec.op : '0.8'}" fill="${fl.dotCol}" style="color:${fl.dotCol}${spec ? '' : ';display:none'}"><animateMotion keyPoints="${kp}" keyTimes="0;1" calcMode="linear" dur="${spec ? spec.dur : '4.2s'}" repeatCount="indefinite" path="${geom.d}"/></circle>`;
         flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"${fl.active ? '' : ' style="display:none"'}>${mkDot('flow-dot-in', fl.active ? fl.inSpec : null, '0;1')}${mkDot('flow-dot-out', fl.active ? fl.outSpec : null, '1;0')}</g>`;
       }
+      const pillInner = isStacked
+        ? `<text class="edge-pill-text" x="0" y="-5.2" font-size="11"><tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}</text><text class="edge-pill-text" x="0" y="6.8" font-size="9.8"><tspan class="pill-tr" fill="${pal.pillTr}" font-weight="550">${esc(vTrafficText)}</tspan></text>`
+        : `<text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="${pal.pillPrefix}" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="${pal.pillTr}" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>`;
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
-        <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="-13" width="${pillW.toFixed(1)}" height="26" rx="13"/>
-        <text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="${pal.pillPrefix}" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="${pal.pillTr}" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>
+        <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="${(-pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="${isStacked ? 9 : pillH / 2}"/>
+        ${pillInner}
       </g>`;
     }
 
@@ -2762,10 +2824,10 @@
     const stage = byId('topo-stage');
     const sw = stage.clientWidth || 900, sh = stage.clientHeight || 460;
     const {w, h, minX = 0, minY = 0} = viewState.bounds;
-    const padX = sw < 680 ? 14 : sw >= 1680 ? 64 : 40;
-    const padY = sw < 680 ? 46 : sw >= 1680 ? 72 : 56;
-    const maxScale = sw >= 2100 ? 1.72 : sw >= 1600 ? 1.48 : sw >= 1100 ? 1.26 : 1.05;
-    const minScale = sw < 680 ? 0.22 : 0.28;
+    const padX = sw < 680 ? 8 : sw >= 1680 ? 64 : 40;
+    const padY = sw < 680 ? 20 : sw >= 1680 ? 72 : 56;
+    const maxScale = sw >= 2100 ? 1.72 : sw >= 1600 ? 1.48 : sw >= 1100 ? 1.26 : 1.15;
+    const minScale = sw < 680 ? 0.25 : 0.28;
     const scale = Math.min(maxScale, Math.max(minScale, Math.min((sw - padX) / w, (sh - padY) / h)));
     viewState.scale = scale;
     viewState.x = (sw - w * scale) / 2 - minX * scale;
