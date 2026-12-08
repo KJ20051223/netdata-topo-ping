@@ -1012,6 +1012,14 @@ class Handler(BaseHTTPRequestHandler):
                             with AGENT_METRICS_LOCK:
                                 if _AGENT_METRICS.pop(probe["key"], None) is not None:
                                     _flush_agent_metrics(force=True)
+                elif old_probe and agent.get("type") == "agent" and (
+                    old_probe.get("mode") != probe["mode"]
+                    or old_probe.get("host") != probe["host"]
+                    or old_probe.get("port") != probe["port"]
+                ):
+                    with AGENT_METRICS_LOCK:
+                        if _AGENT_METRICS.pop(probe["key"], None) is not None:
+                            _flush_agent_metrics(force=True)
                 with LOCK:
                     save_json(PROBES_FILE, new_probes)
             self.send_json(200, {"ok": True, "probe": probe})

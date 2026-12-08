@@ -1017,7 +1017,7 @@
     <div class="ed-tip">修改会即时保存到当前浏览器；如需让所有访客看到最新拓扑，请切到「发布与备份」一键导出新的 <code>index.html</code> 覆盖上线，或复制带配置的分享链接。</div>
     <div class="tabs" role="tablist" id="editor-tabs">
       <button type="button" role="tab" data-tab="agents" aria-selected="false">接入新机器</button>
-      <button type="button" role="tab" data-tab="userping" aria-selected="false">用户端延迟测试</button>
+      <button type="button" role="tab" data-tab="userping" aria-selected="false">延迟探测</button>
       <button type="button" role="tab" data-tab="nodes" aria-selected="true">节点编排</button>
       <button type="button" role="tab" data-tab="edges" aria-selected="false">链路归属</button>
       <button type="button" role="tab" data-tab="settings" aria-selected="false">发布与备份</button>
@@ -3943,7 +3943,7 @@
       }).join('');
       host.innerHTML = `<form class="pub-card" id="backend-probe-form">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <strong style="font-size:.86rem">${ep ? `编辑延迟测试 · ${esc(ep.key)}` : `用户端延迟测试${draft ? ` · 连向 ${esc(draft.name)}` : ''}`}</strong>
+          <strong style="font-size:.86rem">${ep ? `编辑延迟探测 · ${esc(ep.key)}` : `新增延迟探测（支持任意两跳）${draft ? ` · 连向 ${esc(draft.name)}` : ''}`}</strong>
           <div style="display:flex;gap:6px">${ep ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-cancel-edit">取消</button>' : (draft ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-clear-draft">清除预填</button>' : '')}<button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button></div>
         </div>
         <div class="ed-row">
@@ -3983,12 +3983,27 @@
       const formHtml = editingItem?.kind === 'edge' ? (() => {
         const e = editingItem.data;
         const isStatic = !e.probeKey && !e.id;
+        const mp = e.probeKey ? managedMap.get(e.probeKey) : null;
+        const mpMode = mp?.mode || 'tcp_only';
+        const agOptsHtml = mp ? probeMgr.agents.map(a => `<option value="${esc(a.id)}"${a.id === mp.agent ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)})</option>`).join('') : '';
         return `<form class="ed-form" id="edge-form">
-          <div style="font-size:.86rem;font-weight:600">${isStatic ? '新增纯展示多跳连线（无探测数据）' : '修改连线信息'}</div>
+          <div style="font-size:.86rem;font-weight:600">${isStatic ? '新增纯展示多跳连线（无探测数据）' : '修改连线与探测信息'}</div>
           <div class="ed-row">
             <div class="field"><label>起点节点</label><select name="from">${nodeOpts(e.from)}</select></div>
             <div class="field"><label>终点节点</label><select name="to">${nodeOpts(e.to)}</select></div>
           </div>
+          ${mp ? `<div class="ed-row">
+            <div class="field"><label>发包机器</label><select name="probeAgent">${agOptsHtml}</select></div>
+            <div class="field"><label>探测方式（TCP / ICMP）</label><select name="probeMode" id="ef-probe-mode">
+              <option value="tcp_only"${mpMode === 'tcp_only' ? ' selected' : ''}>仅 TCP 建连</option>
+              <option value="tcp"${mpMode === 'tcp' ? ' selected' : ''}>TCP + ICMP</option>
+              <option value="icmp"${mpMode === 'icmp' ? ' selected' : ''}>仅 ICMP Ping</option>
+            </select></div>
+          </div>
+          <div class="ed-row">
+            <div class="field"><label>目标地址（IP / 域名）</label><input name="probeHost" required value="${esc(mp.host || '')}" placeholder="如 203.0.113.10"></div>
+            <div class="field"><label>TCP 端口</label><input name="probePort" id="ef-probe-port" type="number" min="1" max="65535" value="${esc(mp.port || 443)}"${mpMode === 'icmp' ? ' disabled' : ''}></div>
+          </div>` : (!isStatic ? `<div class="meta-line" style="font-size:.71rem">当前探测键为服务器手工配置（非面板托管），如需前端切换 TCP/ICMP 请在「延迟探测」页新建托管探测。</div>` : '')}
           <div class="ed-row">
             <div class="field"><label>对应 Netdata 探测键${isStatic ? '（展示连线留空）' : ''}</label><input name="probeKey" value="${esc(e.probeKey || '')}"${isStatic ? ' readonly placeholder="无探测数据"' : ' readonly'} style="opacity:.72"></div>
             <div class="field"><label>IP 掩码 / 备注</label><input name="ipMask" value="${esc(e.ipMask || '')}" placeholder="如 198.51.*.*"></div>
@@ -3998,6 +4013,7 @@
             <div class="field"><label>异常阈值 ms（留空自动基线）</label><input name="badMs" type="number" min="1" max="5000" step="1" value="${Number.isFinite(Number(e.badMs)) && Number(e.badMs) > 0 ? esc(e.badMs) : ''}" placeholder="自动"></div>
           </div>` : ''}
           ${trafficState.live.size ? `<div class="field"><label>绑定隧道实时流量（可选，用户虚线不显示）</label><select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)} (${esc(formatRate(t.totalKbps))})</option>`).join('')}</select></div>` : ''}
+          <div class="meta-line" id="ef-msg" style="font-size:.73rem;color:var(--bad)"></div>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
             <button type="submit" class="btn btn-primary">保存</button>
@@ -4022,7 +4038,7 @@
               <span style="font:600 .78rem/1 var(--mono);color:var(--tone,var(--muted))" data-state="${st.state}">${rtt}</span>
               <button type="button" class="btn btn-xs" data-move-edge="${esc(e.id)}" data-dir="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
               <button type="button" class="btn btn-xs" data-move-edge="${esc(e.id)}" data-dir="1" title="下移"${idx >= probeEdges.length - 1 ? ' disabled' : ''}>↓</button>
-              <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">备注</button>
+              <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">编辑</button>
               ${delBtn}
             </div>
           </div>
@@ -4222,19 +4238,51 @@
       syncDiscoveredProbes(discoveredKeys);
       renderEditor(); renderAll(true);
     };
+    const efMode = byId('ef-probe-mode'), efPort = byId('ef-probe-port');
+    if (efMode && efPort) efMode.onchange = () => { efPort.disabled = efMode.value === 'icmp'; };
     const edgeForm = byId('edge-form');
-    if (edgeForm) edgeForm.onsubmit = ev => {
+    if (edgeForm) edgeForm.onsubmit = async ev => {
       ev.preventDefault();
       const fd = new FormData(edgeForm);
       const from = String(fd.get('from')), to = String(fd.get('to'));
       if (!from || !to || from === to) return;
+      const pk = String(fd.get('probeKey')).trim();
+      const mp = pk ? probeMgr.probes.find(p => p.key === pk) : null;
+      if (mp && fd.has('probeMode')) {
+        const pMode = String(fd.get('probeMode') || mp.mode);
+        const pAgent = String(fd.get('probeAgent') || mp.agent).trim();
+        let pHost = String(fd.get('probeHost') || mp.host).trim();
+        let pPort = Number(fd.get('probePort')) || mp.port || 443;
+        const sp = pHost.match(/^([^:\s]+):(\d{1,5})$/);
+        if (sp) { pHost = sp[1]; pPort = Number(sp[2]); }
+        const changed = pMode !== mp.mode || pAgent !== mp.agent || pHost !== mp.host || (pMode !== 'icmp' && pPort !== Number(mp.port));
+        if (changed) {
+          const msgEl = byId('ef-msg');
+          if (msgEl) msgEl.textContent = '正在同步探测配置到服务端…';
+          try {
+            const res = await fetch('/api/probes', {
+              method: 'POST',
+              headers: {'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+              body: JSON.stringify({key: mp.key, agent: pAgent, mode: pMode, host: pHost, port: pMode === 'icmp' ? null : pPort, name: mp.name, role: mp.role, flag: mp.flag})
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+            const updated = data.probe || {...mp, agent: pAgent, mode: pMode, host: pHost, port: pMode === 'icmp' ? null : pPort};
+            probeMgr.probes = probeMgr.probes.map(x => x.key === mp.key ? updated : x);
+            serverMeta.probes.set(mp.key, {...(serverMeta.probes.get(mp.key) || {}), agent: pAgent, mode: pMode});
+          } catch (err) {
+            if (msgEl) msgEl.textContent = '更新探测失败：' + (err.message || err);
+            return;
+          }
+        }
+      }
       const id = editingItem.data.id || ('e-' + Date.now().toString(36));
       promoteAutoEdge(id); promoteAutoNode(from); promoteAutoNode(to);
       const trafficKey = String(fd.get('trafficKey') || '').trim();
       const warnMs = Number(fd.get('warnMs')), badMs = Number(fd.get('badMs'));
       const prevEdge = config.edges.find(e => e.id === id);
       const payload = {
-        id, from, to, probeKey:String(fd.get('probeKey')).trim(), ipMask:String(fd.get('ipMask')).trim(),
+        id, from, to, probeKey:pk, ipMask:String(fd.get('ipMask')).trim(),
         ...(trafficKey ? {trafficKey} : {}),
         ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {}),
         ...(Number.isFinite(warnMs) && warnMs > 0 ? {warnMs} : {}),
