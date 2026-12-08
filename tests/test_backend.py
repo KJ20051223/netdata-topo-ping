@@ -281,6 +281,27 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         finally:
             amod._allow_private = False
 
+    def test_sanitize_page_layout_whitelists_blocks_and_sub_options(self):
+        topo = {
+            "nodes": [{"id": "n1", "name": "Entry"}],
+            "edges": [],
+            "settings": {
+                "pageLayout": {
+                    "order": ["workspace", "evil_block", "telemetry"],
+                    "hidden": ["telemetry", "bad_id", "footer"],
+                    "kpi": {"online": True, "totalTraffic": False, "inject": "xss"},
+                    "workspace": {"routeRail": False, "topoLegend": True, "hack": True},
+                }
+            },
+        }
+        clean = probe_api.sanitize_public_topology(topo)
+        pl = clean["settings"]["pageLayout"]
+        self.assertEqual(pl["order"][:2], ["workspace", "telemetry"])
+        self.assertNotIn("evil_block", pl["order"])
+        self.assertEqual(pl["hidden"], ["telemetry", "footer"])
+        self.assertEqual(pl["kpi"], {"online": True, "totalTraffic": False})
+        self.assertEqual(pl["workspace"], {"routeRail": False, "topoLegend": True})
+
 
 if __name__ == "__main__":
     unittest.main()

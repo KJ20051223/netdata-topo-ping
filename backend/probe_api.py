@@ -418,7 +418,42 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
 _SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)", re.IGNORECASE)
 _NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
 _EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs", "staticMs")
-_SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag")
+_SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag", "pageLayout")
+_PAGE_BLOCK_IDS = ("telemetry", "status", "filter", "workspace", "list", "footer")
+_KPI_KEYS = ("online", "inRate", "outRate", "anomalies", "totalTraffic")
+_WS_KEYS = ("routeRail", "topoLegend", "topoHint")
+
+
+def _sanitize_page_layout(raw):
+    if not isinstance(raw, dict):
+        return None
+    seen, order = set(), []
+    if isinstance(raw.get("order"), list):
+        for x in raw["order"]:
+            if isinstance(x, str) and x in _PAGE_BLOCK_IDS and x not in seen:
+                seen.add(x)
+                order.append(x)
+    for x in _PAGE_BLOCK_IDS:
+        if x not in seen:
+            order.append(x)
+    hidden = []
+    if isinstance(raw.get("hidden"), list):
+        hseen = set()
+        for x in raw["hidden"]:
+            if isinstance(x, str) and x in _PAGE_BLOCK_IDS and x not in hseen:
+                hseen.add(x)
+                hidden.append(x)
+    kpi = {}
+    if isinstance(raw.get("kpi"), dict):
+        for k in _KPI_KEYS:
+            if isinstance(raw["kpi"].get(k), bool):
+                kpi[k] = raw["kpi"][k]
+    ws = {}
+    if isinstance(raw.get("workspace"), dict):
+        for k in _WS_KEYS:
+            if isinstance(raw["workspace"].get(k), bool):
+                ws[k] = raw["workspace"][k]
+    return {"order": order, "hidden": hidden, "kpi": kpi, "workspace": ws}
 
 
 def sanitize_public_topology(topo):
@@ -454,6 +489,12 @@ def sanitize_public_topology(topo):
         edges.append(ce)
     settings = topo.get("settings")
     clean_settings = {k: settings[k] for k in _SETTING_KEYS if k in settings} if isinstance(settings, dict) else {}
+    if "pageLayout" in clean_settings:
+        pl = _sanitize_page_layout(clean_settings.get("pageLayout"))
+        if pl is not None:
+            clean_settings["pageLayout"] = pl
+        else:
+            clean_settings.pop("pageLayout", None)
     out = {"version": 2, "nodes": nodes, "edges": edges, "settings": clean_settings}
     if isinstance(topo.get("hiddenProbes"), list):
         out["hiddenProbes"] = [str(x)[:64] for x in topo["hiddenProbes"][:128] if isinstance(x, str)]

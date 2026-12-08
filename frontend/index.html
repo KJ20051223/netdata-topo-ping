@@ -729,14 +729,15 @@
   /* 4-Column Telemetry KPI Bar & Route Explorer Rail */
   .theme-seg button { padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; }
   .telemetry-bar {
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(var(--kpi-cols, 5), minmax(0, 1fr));
     margin: 0 0 12px; border-radius: 12px;
     background: var(--panel); border: 1px solid var(--line);
     box-shadow: 0 4px 18px -8px rgba(0, 0, 0, 0.28); overflow: hidden;
   }
   [data-theme="light"] .telemetry-bar { border-color: #c9d6db; box-shadow: 0 2px 12px rgba(22, 44, 53, 0.06); }
   .kpi-cell { padding: 10px 14px; min-width: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
-  .kpi-cell:first-child { border-left: 0; }
+  .kpi-cell:first-child, .kpi-cell.is-first-vis { border-left: 0 !important; }
+  .kpi-cell[data-kpi-hidden="true"] { display: none !important; }
   .kpi-lbl { display: flex; align-items: center; gap: 6px; font-size: .74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .kpi-lbl svg { flex: none; opacity: .88; }
   .kpi-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
@@ -747,6 +748,10 @@
   .kpi-scope-tag { font-size: .68rem; padding: 1px 6px; border-radius: 999px; background: rgba(91, 180, 248, 0.16); color: var(--accent); margin-left: auto; }
   [data-theme="light"] .kpi-scope-tag { background: #dce9ea; color: #08745e; }
   .topo-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 12px; align-items: stretch; }
+  .topo-workspace.no-rail { grid-template-columns: 1fr !important; }
+  .topo-workspace.no-rail .route-rail { display: none !important; }
+  .topo-stage.hide-legend .topo-legend { display: none !important; }
+  .topo-stage.hide-hint #topo-hint { display: none !important; }
   .route-rail {
     display: flex; flex-direction: column; border-radius: var(--radius-lg);
     background: var(--panel); border: 1px solid var(--line);
@@ -818,13 +823,14 @@
   [data-theme="light"] .mobile-view-tabs button[aria-pressed="true"] { background: #dce9ea; color: #08745e; }
   .metric-lbl { white-space: nowrap; }
   @media (max-width: 680px) {
-    .telemetry-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 8px; border-radius: 10px; }
+    .telemetry-bar { grid-template-columns: repeat(var(--kpi-mob-cols, 4), minmax(0, 1fr)); margin-bottom: 8px; border-radius: 10px; }
     .kpi-cell { padding: 6px 5px; gap: 2px; border-top: 0 !important; border-left: 1px solid var(--line) !important; }
-    .kpi-cell:first-child { border-left: 0 !important; }
+    .kpi-cell:first-child, .kpi-cell.is-first-vis { border-left: 0 !important; }
     .kpi-cell:nth-child(5) {
       grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between;
       gap: 8px; padding: 5px 10px; border-left: 0 !important; border-top: 1px solid var(--line) !important;
     }
+    .kpi-cell:nth-child(5).is-only-vis { border-top: 0 !important; }
     .kpi-cell:nth-child(5) .kpi-sub { display: inline !important; font-size: .68rem; }
     .kpi-sub, .kpi-spark, .kpi-scope-tag, .kpi-lbl svg { display: none !important; }
     .kpi-lbl { font-size: .64rem; }
@@ -850,6 +856,82 @@
     #share, #toggle-route-tag, #topo-count { display: none !important; }
     .brand-title { font-size: .85rem; }
     .kpi-val { font-size: .82rem; }
+  }
+  /* Page Layout Composer */
+  #page-blocks { display: flex; flex-direction: column; }
+  .page-block { position: relative; transition: transform .18s ease, opacity .18s ease; }
+  .page-block[data-block-hidden="true"] { display: none !important; }
+  .pb-bar { display: none; }
+  .page-edit-dock {
+    position: sticky; top: 64px; z-index: 35; margin: 0 0 12px; padding: 10px 14px;
+    border-radius: 14px; display: flex; flex-direction: column; gap: 8px;
+    background: rgba(12, 22, 36, 0.92); backdrop-filter: blur(14px);
+    border: 1px solid rgba(91, 180, 248, 0.42);
+    box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.55);
+  }
+  .page-edit-dock[hidden] { display: none !important; }
+  .ped-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .ped-title { display: flex; align-items: center; gap: 8px; font-size: .84rem; font-weight: 650; color: var(--fg); }
+  .ped-sub { font-size: .73rem; font-weight: 450; color: var(--muted); }
+  .ped-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ped-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04); color: var(--muted);
+    font-size: .74rem; font-weight: 500; cursor: pointer; transition: all .14s;
+  }
+  .ped-chip:hover { color: var(--fg); border-color: var(--accent); background: rgba(91, 180, 248, 0.12); }
+  .ped-chip.restore { border-style: dashed; color: var(--accent); border-color: rgba(91, 180, 248, 0.45); }
+  .ped-hidden-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); font-size: .74rem; color: var(--dim); }
+  .ped-hidden-row[hidden] { display: none; }
+  body.page-edit-mode .page-block {
+    padding: 36px 10px 10px; margin-bottom: 12px; border-radius: 16px;
+    border: 1.5px dashed rgba(91, 180, 248, 0.36);
+    background: rgba(91, 180, 248, 0.025);
+  }
+  body.page-edit-mode .page-block:hover { border-color: rgba(91, 180, 248, 0.68); }
+  body.page-edit-mode .page-block.pb-dragging { opacity: .42; }
+  body.page-edit-mode .page-block.pb-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+  body.page-edit-mode .page-block.pb-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+  body.page-edit-mode .pb-bar {
+    position: absolute; top: 6px; left: 10px; right: 10px; z-index: 6;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .pb-left, .pb-right { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
+  .pb-grip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(91, 180, 248, 0.16); color: var(--fg); font-size: .73rem; font-weight: 600;
+    cursor: grab; user-select: none; white-space: nowrap;
+  }
+  .pb-grip:active { cursor: grabbing; }
+  .pb-sub-pill {
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(15, 24, 38, 0.72); color: var(--muted); font-size: .7rem;
+    cursor: pointer; transition: all .14s; white-space: nowrap;
+  }
+  .pb-sub-pill[aria-pressed="true"] { border-color: rgba(74, 222, 159, 0.5); background: rgba(74, 222, 159, 0.14); color: var(--good); font-weight: 560; }
+  .pb-act {
+    width: 24px; height: 24px; padding: 0; border-radius: 7px; border: 1px solid var(--line);
+    background: rgba(15, 24, 38, 0.85); color: var(--muted); font-size: .74rem;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .pb-act:hover:not(:disabled) { color: var(--fg); border-color: var(--line-strong); }
+  .pb-act:disabled { opacity: .3; cursor: default; }
+  .pb-act.hide-btn { width: auto; padding: 0 8px; gap: 3px; color: #fda4af; border-color: rgba(251, 113, 133, 0.35); }
+  .pb-act.hide-btn:hover { background: rgba(251, 113, 133, 0.14); }
+  [data-theme="light"] .page-edit-dock { background: rgba(255, 255, 255, 0.94); border-color: rgba(8, 116, 94, 0.38); box-shadow: 0 10px 26px -10px rgba(22, 44, 53, 0.18); }
+  [data-theme="light"] body.page-edit-mode .page-block { border-color: rgba(8, 116, 94, 0.35); background: rgba(8, 116, 94, 0.025); }
+  [data-theme="light"] .pb-grip { background: #dce9ea; color: #08745e; }
+  [data-theme="light"] .pb-sub-pill, [data-theme="light"] .pb-act { background: #ffffff; border-color: #c9d6db; }
+  [data-theme="light"] .pb-sub-pill[aria-pressed="true"] { background: #d6efe8; border-color: rgba(8, 116, 94, 0.45); color: #08745e; }
+  [data-theme="light"] .ped-chip { background: #f3f7f8; border-color: #c9d6db; }
+  @media (max-width: 680px) {
+    .page-edit-dock { top: 8px; padding: 8px 10px; }
+    body.page-edit-mode .page-block { padding: 42px 6px 6px; }
+    body.page-edit-mode .app .list-section, body.page-edit-mode .app .status-bar, body.page-edit-mode .app .telemetry-bar, body.page-edit-mode .app .filter-bar { display: flex !important; }
+    body.page-edit-mode .app .telemetry-bar { display: grid !important; }
+    body.page-edit-mode .app .list-section { display: block !important; }
+    .pb-bar { left: 6px; right: 6px; }
+    .pb-sub-pill { font-size: .66rem; padding: 2px 6px; }
   }
 </style>
 </head>
@@ -879,6 +961,7 @@
       <button type="button" class="btn btn-primary" id="btn-quick-add-agent" hidden>+ 接入新机器</button>
       <button type="button" class="btn" id="btn-quick-add-ping" hidden>+ 用户端延迟测试</button>
       <button type="button" class="btn" id="toggle-drag-edit" aria-pressed="false" hidden>画布拖拽编辑</button>
+      <button type="button" class="btn" id="toggle-page-edit" aria-pressed="false" hidden>页面排版</button>
       <button type="button" class="btn" id="open-editor" hidden>探针与配置</button>
       <button type="button" class="btn" id="refresh" disabled><span id="refresh-label">刷新</span></button>
       <button type="button" class="btn" id="share" disabled hidden>导出快照</button>
@@ -896,28 +979,49 @@
     <button type="button" data-mview-set="routes" aria-pressed="false">线路</button>
     <button type="button" data-mview-set="list" aria-pressed="false">明细</button>
   </div>
+  <div class="page-edit-dock" id="page-edit-dock" hidden role="region" aria-label="页面自由编排控制栏">
+    <div class="ped-row">
+      <div class="ped-title"><span>✨ 页面自由编排</span><span class="ped-sub">拖拽模块或点 ↑↓ 调顺序 · 一键显隐任意组件与指标</span></div>
+      <div class="ped-group">
+        <button type="button" class="ped-chip" data-layout-preset="default">默认全览</button>
+        <button type="button" class="ped-chip" data-layout-preset="minimal">极简全宽画布</button>
+        <button type="button" class="ped-chip" data-layout-preset="latency">纯延迟视图</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="ped-reset">重置</button>
+        <button type="button" class="btn btn-xs btn-primary" id="ped-done">完成排版</button>
+      </div>
+    </div>
+    <div class="ped-hidden-row" id="ped-hidden-row" hidden></div>
+  </div>
+  <div class="notice" id="notice" role="status">
+    <span id="notice-text">正在读取探测数据…</span>
+    <span id="notice-actions"></span>
+  </div>
+  <div id="page-blocks">
+  <div class="page-block" data-block="telemetry">
   <dl class="telemetry-bar" id="telemetry-bar" aria-label="实时遥测指标汇总">
-    <div class="kpi-cell">
+    <div class="kpi-cell" data-kpi="online">
       <dt class="kpi-lbl" id="kpi-lbl-1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--good)" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>在线探针</span><span class="kpi-scope-tag" id="kpi-scope-tag" hidden>当前路线</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-1">—</span></dd>
     </div>
-    <div class="kpi-cell" title="服务端入站速率（客户端上传，监听端口单边统计）">
+    <div class="kpi-cell" data-kpi="inRate" title="服务端入站速率（客户端上传，监听端口单边统计）">
       <dt class="kpi-lbl" id="kpi-lbl-2"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-in)" stroke-width="2"><path d="M12 5v14M19 12l-7 7-7-7"/></svg><span>总入站速率</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-2">—</span><svg class="kpi-spark" id="kpi-spark-down" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
     </div>
-    <div class="kpi-cell" title="服务端出站速率（客户端下载，监听端口单边统计）">
+    <div class="kpi-cell" data-kpi="outRate" title="服务端出站速率（客户端下载，监听端口单边统计）">
       <dt class="kpi-lbl" id="kpi-lbl-3"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--tr-out)" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span>总出站速率</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-3">—</span><svg class="kpi-spark" id="kpi-spark-up" viewBox="0 0 48 18" aria-hidden="true"></svg></dd>
     </div>
-    <div class="kpi-cell">
+    <div class="kpi-cell" data-kpi="anomalies">
       <dt class="kpi-lbl" id="kpi-lbl-4"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--warn)" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>异常链路</span></dt>
       <dd class="kpi-row"><span class="kpi-val" id="kpi-val-4">—</span></dd>
     </div>
-    <div class="kpi-cell" id="kpi-cell-5">
+    <div class="kpi-cell" id="kpi-cell-5" data-kpi="totalTraffic">
       <dt class="kpi-lbl" id="kpi-lbl-5"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span>累计总流量</span></dt>
       <dd class="kpi-row" style="align-items:baseline;gap:6px"><span class="kpi-val" id="kpi-val-5">—</span><span class="kpi-sub" id="kpi-sub-5"></span></dd>
     </div>
   </dl>
+  </div>
+  <div class="page-block" data-block="status">
   <div class="status-bar">
     <div class="stats-strip" aria-label="链路状态汇总">
       <span class="stat-chip" data-state="good"><span class="dot"></span>正常 <strong id="count-good">—</strong></span>
@@ -930,11 +1034,11 @@
       <span id="last-update">等待首次采样 · UTC+8</span>
     </div>
   </div>
-  <div class="notice" id="notice" role="status">
-    <span id="notice-text">正在读取探测数据…</span>
-    <span id="notice-actions"></span>
   </div>
+  <div class="page-block" data-block="filter">
   <div class="filter-bar" id="topo-filter-bar" aria-label="按入口或落地筛选拓扑视图"></div>
+  </div>
+  <div class="page-block" data-block="workspace">
   <div class="topo-workspace">
   <section class="topo-stage" id="topo-stage" aria-label="网络拓扑可视化画布">
     <div class="topo-hud-top">
@@ -988,6 +1092,8 @@
     </div>
     <div class="mfb-routes" id="mfb-routes" hidden></div>
   </div>
+  </div>
+  <div class="page-block" data-block="list">
   <section class="list-section" id="list-section">
     <div class="list-head">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -998,6 +1104,8 @@
     </div>
     <div class="list-grid" id="mini-grid"></div>
   </section>
+  </div>
+  <div class="page-block" data-block="footer">
   <footer>
     <p>节点与链路支持在线自定义编辑（自动保存在浏览器本地，可导出 JSON 备份）；新增或移除 Netdata 探测后自动适配拓扑。面板时间为 UTC+8。</p>
     <details>
@@ -1006,6 +1114,8 @@
       <p>TCP 失败率为失败次数（含超时）除以有效探测次数；ICMP 丢包率为未回包数除以发包数。每条链路自动按近 6 小时 P20 物理底噪与正常抖动（IQR）动态计算基线（新链路 15 秒内先以 5 分钟采样自学习），偏离基线或近 5 分钟失败率 ≥1% 告警，大幅飙升 / ≥1000 ms 或失败率 ≥10% 标为异常；亦可在连线编辑中为单条链路手动指定阈值。</p>
     </details>
   </footer>
+  </div>
+  </div>
 </main>
 </div>
 <div class="drawer-backdrop" id="backdrop"></div>
@@ -1039,6 +1149,7 @@
       <button type="button" role="tab" data-tab="userping" aria-selected="false">延迟探测</button>
       <button type="button" role="tab" data-tab="nodes" aria-selected="true">节点编排</button>
       <button type="button" role="tab" data-tab="edges" aria-selected="false">链路归属</button>
+      <button type="button" role="tab" data-tab="layout" aria-selected="false">页面排版</button>
       <button type="button" role="tab" data-tab="settings" aria-selected="false">发布与备份</button>
     </div>
     <div id="editor-content"></div>
@@ -1193,15 +1304,70 @@
     return JSON.parse(new TextDecoder().decode(bytes));
   }
 
+  const PAGE_BLOCK_META = [
+    {id:'telemetry', name:'顶部遥测指标栏', desc:'在线探针、出入站速率、异常数与累计总流量'},
+    {id:'status', name:'链路状态汇总条', desc:'正常/告警/异常统计胶囊与刷新时间'},
+    {id:'filter', name:'视图快捷筛选条', desc:'按入口或落地节点快速聚焦子拓扑'},
+    {id:'workspace', name:'拓扑画布（整体）', desc:'拓扑网络画布与右侧端到端路线栏'},
+    {id:'list', name:'活跃探测明细', desc:'每条链路的实时延迟、失败率与丢包卡片'},
+    {id:'footer', name:'底部规则说明', desc:'采样机制、基线告警规则与时区说明'}
+  ];
+  const PAGE_BLOCK_IDS = PAGE_BLOCK_META.map(b => b.id);
+  const KPI_META = [
+    {key:'online', label:'在线探针', short:'在线'},
+    {key:'inRate', label:'总入站速率', short:'入站'},
+    {key:'outRate', label:'总出站速率', short:'出站'},
+    {key:'anomalies', label:'异常链路', short:'异常'},
+    {key:'totalTraffic', label:'累计总流量', short:'总流量'}
+  ];
+  const WS_META = [
+    {key:'routeRail', label:'右侧线路栏', short:'线路栏'},
+    {key:'topoLegend', label:'画布图例', short:'图例'},
+    {key:'topoHint', label:'左上角提示', short:'提示'}
+  ];
+  function defaultPageLayout(showList = true) {
+    return {
+      order: [...PAGE_BLOCK_IDS],
+      hidden: showList ? [] : ['list'],
+      kpi: {online:true, inRate:true, outRate:true, anomalies:true, totalTraffic:true},
+      workspace: {routeRail:true, topoLegend:true, topoHint:true}
+    };
+  }
+  function normalizePageLayout(raw, showListFallback = true) {
+    const def = defaultPageLayout(showListFallback);
+    if (!raw || typeof raw !== 'object') return def;
+    const seen = new Set(), order = [];
+    if (Array.isArray(raw.order)) {
+      for (const id of raw.order) if (PAGE_BLOCK_IDS.includes(id) && !seen.has(id)) { seen.add(id); order.push(id); }
+    }
+    for (const id of PAGE_BLOCK_IDS) if (!seen.has(id)) order.push(id);
+    const hidden = Array.isArray(raw.hidden)
+      ? [...new Set(raw.hidden.filter(id => PAGE_BLOCK_IDS.includes(id)))]
+      : def.hidden;
+    const kpi = {...def.kpi};
+    if (raw.kpi && typeof raw.kpi === 'object') {
+      for (const {key} of KPI_META) if (typeof raw.kpi[key] === 'boolean') kpi[key] = raw.kpi[key];
+    }
+    const workspace = {...def.workspace};
+    if (raw.workspace && typeof raw.workspace === 'object') {
+      for (const {key} of WS_META) if (typeof raw.workspace[key] === 'boolean') workspace[key] = raw.workspace[key];
+    }
+    return {order, hidden, kpi, workspace};
+  }
+  let pageEditMode = false;
+
   function normalizeConfig(parsed) {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
     const rawSet = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : {};
+    const showListRaw = typeof rawSet.showList === 'boolean' ? rawSet.showList : DEFAULT_CONFIG.settings.showList;
+    const pageLayout = normalizePageLayout(rawSet.pageLayout, showListRaw);
     const settings = {
       autoDiscover: typeof rawSet.autoDiscover === 'boolean' ? rawSet.autoDiscover : DEFAULT_CONFIG.settings.autoDiscover,
       autoHideRemoved: typeof rawSet.autoHideRemoved === 'boolean' ? rawSet.autoHideRemoved : DEFAULT_CONFIG.settings.autoHideRemoved,
-      showList: typeof rawSet.showList === 'boolean' ? rawSet.showList : DEFAULT_CONFIG.settings.showList,
+      showList: !pageLayout.hidden.includes('list'),
       edgeStyle: rawSet.edgeStyle === 'ortho' ? 'ortho' : 'curve',
-      showRouteTag: typeof rawSet.showRouteTag === 'boolean' ? rawSet.showRouteTag : DEFAULT_CONFIG.settings.showRouteTag
+      showRouteTag: typeof rawSet.showRouteTag === 'boolean' ? rawSet.showRouteTag : DEFAULT_CONFIG.settings.showRouteTag,
+      pageLayout
     };
     const seenNodeIds = new Set(), nodes = [];
     for (const n of parsed.nodes.slice(0, 64)) {
@@ -1337,7 +1503,7 @@
 
   function syncAdminUi() {
     const unlocked = isAdminUnlocked();
-    for (const id of ['btn-quick-add-agent', 'btn-quick-add-ping', 'toggle-drag-edit', 'open-editor', 'detail-edit-btn']) {
+    for (const id of ['btn-quick-add-agent', 'btn-quick-add-ping', 'toggle-drag-edit', 'toggle-page-edit', 'open-editor', 'detail-edit-btn']) {
       const el = byId(id); if (el) el.hidden = !unlocked;
     }
     const shareEl = byId('share');
@@ -1350,6 +1516,7 @@
       authBtn.title = unlocked ? '点击退出管理员模式并恢复只读视图' : '管理员登录以解锁编辑功能';
     }
     if (!unlocked && canvasEditMode) setCanvasEditMode(false);
+    if (!unlocked && pageEditMode) setPageEditMode(false);
   }
   function closeAdminAuthModal() {
     const m = byId('admin-modal'); if (m) m.hidden = true;
@@ -3117,8 +3284,134 @@
     }
   }
 
+  function getPageLayout() {
+    config.settings.pageLayout = normalizePageLayout(config.settings.pageLayout, config.settings.showList);
+    return config.settings.pageLayout;
+  }
+  function applyPageLayout(refitCanvas = false) {
+    const pl = getPageLayout();
+    config.settings.showList = !pl.hidden.includes('list');
+    const host = byId('page-blocks');
+    if (!host) return;
+    const blockMap = new Map([...host.querySelectorAll(':scope > .page-block')].map(el => [el.dataset.block, el]));
+    const visOrder = pl.order.filter(id => !pl.hidden.includes(id));
+    for (const id of pl.order) {
+      const el = blockMap.get(id);
+      if (!el) continue;
+      host.appendChild(el);
+      const isHidden = pl.hidden.includes(id);
+      el.dataset.blockHidden = isHidden ? 'true' : 'false';
+      el.draggable = pageEditMode && !isHidden;
+      let bar = el.querySelector(':scope > .pb-bar');
+      if (pageEditMode && !isHidden) {
+        if (!bar) { bar = document.createElement('div'); bar.className = 'pb-bar'; el.prepend(bar); }
+        const meta = PAGE_BLOCK_META.find(b => b.id === id) || {name:id};
+        const vi = visOrder.indexOf(id);
+        let subHtml = '';
+        if (id === 'telemetry') {
+          subHtml = KPI_META.map(k => `<button type="button" class="pb-sub-pill" data-pb-kpi="${k.key}" aria-pressed="${pl.kpi[k.key] !== false}">${k.short}</button>`).join('');
+        } else if (id === 'workspace') {
+          subHtml = WS_META.map(w => `<button type="button" class="pb-sub-pill" data-pb-ws="${w.key}" aria-pressed="${pl.workspace[w.key] !== false}">${w.short}</button>`).join('');
+        }
+        bar.innerHTML = `<div class="pb-left"><span class="pb-grip" title="按住拖拽调整模块顺序">⠿ ${esc(meta.name)}</span>${subHtml}</div><div class="pb-right"><button type="button" class="pb-act" data-pb-move="${id}" data-dir="-1" title="上移"${vi <= 0 ? ' disabled' : ''}>↑</button><button type="button" class="pb-act" data-pb-move="${id}" data-dir="1" title="下移"${vi >= visOrder.length - 1 ? ' disabled' : ''}>↓</button><button type="button" class="pb-act hide-btn" data-pb-hide="${id}" title="隐藏此组件">隐藏</button></div>`;
+      } else if (bar) { bar.remove(); }
+    }
+    const tb = byId('telemetry-bar');
+    if (tb) {
+      const cells = [...tb.querySelectorAll('.kpi-cell[data-kpi]')];
+      let visCount = 0, otherVis = 0, firstSet = false;
+      cells.forEach(c => {
+        const show = pl.kpi[c.dataset.kpi] !== false;
+        c.dataset.kpiHidden = show ? 'false' : 'true';
+        c.classList.toggle('is-first-vis', show && !firstSet);
+        if (show) { firstSet = true; visCount++; if (c.dataset.kpi !== 'totalTraffic') otherVis++; }
+      });
+      const c5 = byId('kpi-cell-5');
+      if (c5) c5.classList.toggle('is-only-vis', visCount === 1 && pl.kpi.totalTraffic !== false);
+      tb.style.setProperty('--kpi-cols', String(Math.max(1, visCount)));
+      tb.style.setProperty('--kpi-mob-cols', String(Math.max(1, otherVis || 1)));
+      const tbWrap = blockMap.get('telemetry');
+      if (tbWrap && visCount === 0 && !pageEditMode) tbWrap.dataset.blockHidden = 'true';
+    }
+    const wsEl = document.querySelector('.topo-workspace');
+    const prevNoRail = wsEl?.classList.contains('no-rail');
+    if (wsEl) wsEl.classList.toggle('no-rail', pl.workspace.routeRail === false);
+    const stEl = byId('topo-stage');
+    if (stEl) {
+      stEl.classList.toggle('hide-legend', pl.workspace.topoLegend === false);
+      stEl.classList.toggle('hide-hint', pl.workspace.topoHint === false);
+    }
+    const mTabs = byId('mobile-view-tabs');
+    if (mTabs) {
+      const showRoutes = !pl.hidden.includes('workspace') && pl.workspace.routeRail !== false;
+      const showList = !pl.hidden.includes('list');
+      const showTopo = !pl.hidden.includes('workspace');
+      const bT = mTabs.querySelector('[data-mview-set="topo"]'), bR = mTabs.querySelector('[data-mview-set="routes"]'), bL = mTabs.querySelector('[data-mview-set="list"]');
+      if (bT) bT.hidden = !showTopo; if (bR) bR.hidden = !showRoutes; if (bL) bL.hidden = !showList;
+      const appEl = document.querySelector('.app'), curV = appEl?.dataset.mview || 'topo';
+      if (curV === 'routes' && !showRoutes) appEl.dataset.mview = showTopo ? 'topo' : 'list';
+      if (curV === 'list' && !showList) appEl.dataset.mview = showTopo ? 'topo' : 'routes';
+      mTabs.style.display = ([showTopo, showRoutes, showList].filter(Boolean).length <= 1 || pageEditMode) ? 'none' : '';
+    }
+    const hr = byId('ped-hidden-row');
+    if (hr) {
+      const hid = PAGE_BLOCK_META.filter(b => pl.hidden.includes(b.id));
+      hr.hidden = !hid.length;
+      hr.innerHTML = hid.length ? `<span>已隐藏模块（点击恢复）：</span>` + hid.map(b => `<button type="button" class="ped-chip restore" data-restore-block="${b.id}">+ ${esc(b.name)}</button>`).join('') : '';
+    }
+    if (refitCanvas || prevNoRail !== wsEl?.classList.contains('no-rail')) setTimeout(() => fitView(), 30);
+  }
+  function setPageEditMode(on) {
+    if (on && !isAdminUnlocked()) return openAdminAuthModal(() => setPageEditMode(true));
+    pageEditMode = Boolean(on);
+    if (pageEditMode && canvasEditMode) setCanvasEditMode(false);
+    document.body.classList.toggle('page-edit-mode', pageEditMode);
+    const dock = byId('page-edit-dock'); if (dock) dock.hidden = !pageEditMode;
+    const btn = byId('toggle-page-edit');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(pageEditMode));
+      btn.classList.toggle('btn-primary', pageEditMode);
+      btn.textContent = pageEditMode ? '完成页面排版' : '页面排版';
+    }
+    applyPageLayout(true);
+  }
+  function applyLayoutPreset(name) {
+    const pl = defaultPageLayout(true);
+    if (name === 'minimal') {
+      pl.hidden = ['telemetry', 'status', 'filter', 'list', 'footer'];
+      pl.workspace.routeRail = false;
+    } else if (name === 'latency') {
+      pl.kpi.inRate = false; pl.kpi.outRate = false; pl.kpi.totalTraffic = false;
+    }
+    config.settings.pageLayout = pl;
+    config.settings.showList = !pl.hidden.includes('list');
+    saveConfig(); applyPageLayout(true); renderMiniGrid();
+    if (byId('editor-drawer').classList.contains('open')) renderEditor();
+  }
+  function movePageBlock(id, targetOrDir, isDelta = false, placeAfter = null) {
+    const pl = getPageLayout();
+    const order = pl.order;
+    const si = order.indexOf(id);
+    if (si < 0) return;
+    let di = isDelta ? -1 : order.indexOf(targetOrDir);
+    if (isDelta) {
+      const vis = order.filter(x => !pl.hidden.includes(x));
+      const vi = vis.indexOf(id), nvi = vi + Number(targetOrDir);
+      if (vi < 0 || nvi < 0 || nvi >= vis.length) return;
+      di = order.indexOf(vis[nvi]);
+    }
+    if (di < 0 || di === si) return;
+    order.splice(si, 1);
+    let ins = isDelta ? di : order.indexOf(targetOrDir);
+    if (!isDelta && placeAfter) ins += 1;
+    order.splice(ins, 0, id);
+    saveConfig(); applyPageLayout();
+    if (byId('editor-drawer').classList.contains('open')) renderEditor();
+  }
+
   function renderAll(refit = false, fromPoll = false) {
     if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; }
+    if (!fromPoll) applyPageLayout(false);
     renderFilterBar();
     renderTopology();
     renderMiniGrid(fromPoll);
@@ -4155,6 +4448,49 @@
       return;
     }
 
+    if (editorTab === 'layout') {
+      const pl = getPageLayout();
+      const blocksHtml = pl.order.map((id, idx) => {
+        const m = PAGE_BLOCK_META.find(b => b.id === id) || {name:id, desc:''};
+        const vis = !pl.hidden.includes(id);
+        let subHtml = '';
+        if (id === 'telemetry') {
+          subHtml = `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${KPI_META.map(k => `<button type="button" class="pb-sub-pill" data-ed-kpi="${k.key}" aria-pressed="${pl.kpi[k.key] !== false}">${k.label}</button>`).join('')}</div>`;
+        } else if (id === 'workspace') {
+          subHtml = `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${WS_META.map(w => `<button type="button" class="pb-sub-pill" data-ed-ws="${w.key}" aria-pressed="${pl.workspace[w.key] !== false}">${w.label}</button>`).join('')}</div>`;
+        }
+        return `<div class="ed-item" style="${vis ? '' : 'opacity:.6'}">
+          <div class="ed-item-main">
+            <div class="ed-item-title">${esc(m.name)} ${vis ? '' : '<span class="ed-tag">已隐藏</span>'}</div>
+            <div class="ed-item-sub">${esc(m.desc)}</div>
+            ${subHtml}
+          </div>
+          <div style="display:flex;gap:5px;flex-shrink:0;align-items:center">
+            <button type="button" class="btn btn-xs" data-ed-blk-move="${id}" data-dir="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
+            <button type="button" class="btn btn-xs" data-ed-blk-move="${id}" data-dir="1" title="下移"${idx === pl.order.length - 1 ? ' disabled' : ''}>↓</button>
+            <button type="button" class="btn btn-xs${vis ? '' : ' btn-primary'}" data-ed-blk-toggle="${id}">${vis ? '隐藏' : '显示'}</button>
+          </div>
+        </div>`;
+      }).join('');
+      host.innerHTML = `<div class="ed-list">
+        <div class="pub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:.86rem">页面自由编排（对所有访客生效）</strong>
+            <button type="button" class="btn btn-primary btn-xs" id="ed-enter-page-edit">画布实时拖拽排版 →</button>
+          </div>
+          <div style="font-size:.75rem;color:var(--muted);line-height:1.45">自由删减页面模块（如隐藏顶部流量统计、右侧线路栏或底部说明），或拖拽调整上下顺序（画布作为一个整体）。</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="ped-chip" data-ed-preset="default">默认全览</button>
+            <button type="button" class="ped-chip" data-ed-preset="minimal">极简全宽画布</button>
+            <button type="button" class="ped-chip" data-ed-preset="latency">纯延迟视图（隐流量）</button>
+          </div>
+        </div>
+        ${blocksHtml}
+      </div>`;
+      bindEditorEvents();
+      return;
+    }
+
     // Publish & Backup tab
     host.innerHTML = `<div class="ed-list">
       <div class="pub-card">
@@ -4404,7 +4740,33 @@
     const setAuto = byId('set-autodiscover'), setHide = byId('set-autohide'), setList = byId('set-showlist');
     if (setAuto) setAuto.onchange = () => { config.settings.autoDiscover = setAuto.checked; saveConfig(); syncDiscoveredProbes(discoveredKeys); renderAll(true); };
     if (setHide) setHide.onchange = () => { config.settings.autoHideRemoved = setHide.checked; saveConfig(); renderAll(true); };
-    if (setList) setList.onchange = () => { config.settings.showList = setList.checked; saveConfig(); renderAll(); };
+    if (setList) setList.onchange = () => {
+      const pl = getPageLayout();
+      pl.hidden = setList.checked ? pl.hidden.filter(x => x !== 'list') : [...new Set([...pl.hidden, 'list'])];
+      config.settings.showList = setList.checked; saveConfig(); applyPageLayout(); renderMiniGrid();
+    };
+    const enterPe = byId('ed-enter-page-edit');
+    if (enterPe) enterPe.onclick = () => { closeDrawers(); setPageEditMode(true); };
+    host.querySelectorAll('[data-ed-preset]').forEach(btn => btn.onclick = () => applyLayoutPreset(btn.dataset.edPreset));
+    host.querySelectorAll('[data-ed-blk-move]').forEach(btn => btn.onclick = () => {
+      const pl = getPageLayout(), i = pl.order.indexOf(btn.dataset.edBlkMove), j = i + Number(btn.dataset.dir);
+      if (i < 0 || j < 0 || j >= pl.order.length) return;
+      [pl.order[i], pl.order[j]] = [pl.order[j], pl.order[i]];
+      saveConfig(); applyPageLayout(); renderEditor();
+    });
+    host.querySelectorAll('[data-ed-blk-toggle]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.edBlkToggle, pl = getPageLayout();
+      pl.hidden = pl.hidden.includes(id) ? pl.hidden.filter(x => x !== id) : [...pl.hidden, id];
+      saveConfig(); applyPageLayout(true); renderMiniGrid(); renderEditor();
+    });
+    host.querySelectorAll('[data-ed-kpi]').forEach(btn => btn.onclick = () => {
+      const pl = getPageLayout(), k = btn.dataset.edKpi;
+      pl.kpi[k] = pl.kpi[k] === false; saveConfig(); applyPageLayout(); renderEditor();
+    });
+    host.querySelectorAll('[data-ed-ws]').forEach(btn => btn.onclick = () => {
+      const pl = getPageLayout(), k = btn.dataset.edWs;
+      pl.workspace[k] = pl.workspace[k] === false; saveConfig(); applyPageLayout(true); renderEditor();
+    });
     host.querySelectorAll('[data-allow-private-ips]').forEach(chk => chk.onchange = () => {
       void updateBackendSettings({allowPrivateIps: chk.checked});
     });
@@ -5167,6 +5529,7 @@
 
   function setCanvasEditMode(on) {
     if (on && !isAdminUnlocked()) return openAdminAuthModal(() => setCanvasEditMode(true));
+    if (on && pageEditMode) setPageEditMode(false);
     canvasEditMode = Boolean(on);
     closeCanvasPop();
     stage.classList.toggle('edit-mode', canvasEditMode);
@@ -5419,7 +5782,78 @@
   });
   refreshBtn.onclick = () => { manualRefresh = true; nextHistory = 0; void update(); };
   shareBtn.onclick = downloadSnapshot;
-  window.addEventListener('keydown', ev => { if (ev.key === 'Escape') { closeDrawers(); closeCanvasPop(); } });
+  const togglePageEditBtn = byId('toggle-page-edit');
+  if (togglePageEditBtn) togglePageEditBtn.onclick = () => setPageEditMode(!pageEditMode);
+  const pageDockEl = byId('page-edit-dock');
+  if (pageDockEl) pageDockEl.addEventListener('click', ev => {
+    const preset = ev.target.closest('[data-layout-preset]');
+    if (preset) { applyLayoutPreset(preset.dataset.layoutPreset); return; }
+    const rest = ev.target.closest('[data-restore-block]');
+    if (rest) {
+      const pl = getPageLayout(), id = rest.dataset.restoreBlock;
+      pl.hidden = pl.hidden.filter(x => x !== id);
+      saveConfig(); applyPageLayout(true); renderMiniGrid();
+      if (byId('editor-drawer').classList.contains('open')) renderEditor();
+      return;
+    }
+    if (ev.target.id === 'ped-reset') { applyLayoutPreset('default'); return; }
+    if (ev.target.id === 'ped-done') { setPageEditMode(false); }
+  });
+  let dragPageBlockId = null;
+  const pageBlocksEl = byId('page-blocks');
+  if (pageBlocksEl) {
+    pageBlocksEl.addEventListener('click', ev => {
+      if (!pageEditMode) return;
+      const mv = ev.target.closest('[data-pb-move]');
+      if (mv) { ev.stopPropagation(); movePageBlock(mv.dataset.pbMove, Number(mv.dataset.dir), true); return; }
+      const hd = ev.target.closest('[data-pb-hide]');
+      if (hd) {
+        ev.stopPropagation();
+        const pl = getPageLayout(), id = hd.dataset.pbHide;
+        if (!pl.hidden.includes(id)) pl.hidden.push(id);
+        saveConfig(); applyPageLayout(true); renderMiniGrid();
+        if (byId('editor-drawer').classList.contains('open')) renderEditor();
+        return;
+      }
+      const kb = ev.target.closest('[data-pb-kpi]');
+      if (kb) { ev.stopPropagation(); const pl = getPageLayout(); pl.kpi[kb.dataset.pbKpi] = pl.kpi[kb.dataset.pbKpi] === false; saveConfig(); applyPageLayout(); return; }
+      const wb = ev.target.closest('[data-pb-ws]');
+      if (wb) { ev.stopPropagation(); const pl = getPageLayout(); pl.workspace[wb.dataset.pbWs] = pl.workspace[wb.dataset.pbWs] === false; saveConfig(); applyPageLayout(true); return; }
+    });
+    pageBlocksEl.addEventListener('dragstart', ev => {
+      if (!pageEditMode) return;
+      const blk = ev.target.closest('.page-block[data-block]');
+      if (!blk || ev.target.closest('button,input,select,a')) return;
+      dragPageBlockId = blk.dataset.block;
+      blk.classList.add('pb-dragging');
+      ev.dataTransfer.effectAllowed = 'move';
+      try { ev.dataTransfer.setData('text/plain', dragPageBlockId); } catch {}
+    });
+    pageBlocksEl.addEventListener('dragover', ev => {
+      if (!pageEditMode || !dragPageBlockId) return;
+      const blk = ev.target.closest('.page-block[data-block]');
+      if (!blk || blk.dataset.block === dragPageBlockId) return;
+      ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+      const rect = blk.getBoundingClientRect();
+      const after = ev.clientY > rect.top + rect.height / 2;
+      pageBlocksEl.querySelectorAll('.pb-drop-before,.pb-drop-after').forEach(el => el.classList.remove('pb-drop-before', 'pb-drop-after'));
+      blk.classList.add(after ? 'pb-drop-after' : 'pb-drop-before');
+    });
+    pageBlocksEl.addEventListener('drop', ev => {
+      if (!pageEditMode || !dragPageBlockId) return;
+      const blk = ev.target.closest('.page-block[data-block]');
+      ev.preventDefault();
+      const after = blk ? ev.clientY > blk.getBoundingClientRect().top + blk.getBoundingClientRect().height / 2 : false;
+      pageBlocksEl.querySelectorAll('.pb-drop-before,.pb-drop-after,.pb-dragging').forEach(el => el.classList.remove('pb-drop-before', 'pb-drop-after', 'pb-dragging'));
+      if (blk && blk.dataset.block && blk.dataset.block !== dragPageBlockId) movePageBlock(dragPageBlockId, blk.dataset.block, false, after);
+      dragPageBlockId = null;
+    });
+    pageBlocksEl.addEventListener('dragend', () => {
+      dragPageBlockId = null;
+      pageBlocksEl.querySelectorAll('.pb-drop-before,.pb-drop-after,.pb-dragging').forEach(el => el.classList.remove('pb-drop-before', 'pb-drop-after', 'pb-dragging'));
+    });
+  }
+  window.addEventListener('keydown', ev => { if (ev.key === 'Escape') { closeDrawers(); closeCanvasPop(); if (pageEditMode) setPageEditMode(false); } });
   window.addEventListener('offline', () => { if (!standalone && !demoMode) offline(); });
   window.addEventListener('online', () => {
     if (standalone || demoMode) return;

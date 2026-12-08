@@ -41,6 +41,9 @@ assert.match(html, /item\.staticMs\s*=/, 'normalizeConfig must preserve staticMs
 assert.match(html, /name="staticMs"/, 'static edge form must expose staticMs input');
 assert.match(html, /let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;/, 'computeLayout must compute tight bounds from actual node positions');
 assert.match(html, /const nw = 138, nh = 54,/, 'computeLayout must use compact mobile vertical card dimensions');
+assert.match(html, /function applyPageLayout/, 'frontend must implement applyPageLayout for modular page composition');
+assert.match(html, /function setPageEditMode/, 'frontend must expose WYSIWYG page layout edit mode');
+assert.match(html, /data-block="workspace"/, 'canvas workspace must be wrapped as a unified rearrangeable block');
 console.log('[OK] frontend audit fix assertions passed');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
