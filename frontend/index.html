@@ -1216,6 +1216,7 @@
       const tk = cleanText(e.trafficKey, 96); if (tk) item.trafficKey = tk;
       const wm = Number(e.warnMs); if (Number.isFinite(wm) && wm > 0 && wm <= 60000) item.warnMs = Math.round(wm * 10) / 10;
       const bm = Number(e.badMs); if (Number.isFinite(bm) && bm > 0 && bm <= 60000) item.badMs = Math.round(bm * 10) / 10;
+      const sm = Number(e.staticMs); if (Number.isFinite(sm) && sm > 0 && sm <= 5000) item.staticMs = Math.round(sm * 10) / 10;
       edges.push(item);
     }
     const hiddenProbes = Array.isArray(parsed.hiddenProbes)
@@ -2426,7 +2427,15 @@
 
   function edgeGroupMetrics(group) {
     const probes = group.items.filter(e => e.probeKey);
-    if (!probes.length) return {state:'good', rttText:'静态连线', count:group.items.length, rtt:null, stale:false};
+    if (!probes.length) {
+      const sv = group.items.map(e => Number(e.staticMs)).filter(v => Number.isFinite(v) && v > 0);
+      if (sv.length) {
+        const avg = sv.reduce((a, b) => a + b, 0) / sv.length;
+        const txt = '~' + (avg >= 100 ? Math.round(avg) : num(avg, avg < 10 ? 1 : 0)) + ' ms';
+        return {state:'good', rttText:txt, count:group.items.length, rtt:avg, stale:false};
+      }
+      return {state:'good', rttText:'静态连线', count:group.items.length, rtt:null, stale:false};
+    }
     let worst = 'loading', sumRtt = 0, rttCnt = 0, anyStale = false;
     for (const e of probes) {
       const s = getProbeStatus(e.probeKey);
@@ -2794,7 +2803,7 @@
     if (sortHint) sortHint.hidden = !canSort;
     const miniSig = (canSort ? '1:' : '0:') + edges.map(e => {
       const f = nodeMap.get(e.from), t = nodeMap.get(e.to);
-      return `${e.id}|${f?.name || ''}|${f?.flag || ''}|${t?.name || ''}|${t?.flag || ''}|${e.probeKey || ''}`;
+      return `${e.id}|${f?.name || ''}|${f?.flag || ''}|${t?.name || ''}|${t?.flag || ''}|${e.probeKey || ''}|${e.staticMs || ''}`;
     }).join(';');
     if (miniSig === lastMiniStructSig && grid.children.length === edges.length && edges.length > 0) {
       for (const e of edges) {
@@ -2804,7 +2813,8 @@
         const badge = card.querySelector('.badge');
         if (badge) { badge.dataset.state = st.state; badge.lastChild.textContent = STATE_LABELS[st.state] || '未知'; }
         const rttEl = card.querySelector('.mini-rtt');
-        if (rttEl) { rttEl.dataset.state = st.rttState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态'); }
+        const staticTxt = Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
+        if (rttEl) { rttEl.dataset.state = st.rttState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt); }
         const failEl = card.querySelector('[data-mini-fail]'), lossEl = card.querySelector('[data-mini-loss]');
         if (failEl) failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
         if (lossEl) lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
@@ -2818,7 +2828,8 @@
         if (!from || !to) continue;
         const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
         const pairId = e.from + '->' + e.to;
-        const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
+        const staticTxt = Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
+        const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt);
         const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
         const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
         const sortBtns = canSort
@@ -3269,7 +3280,11 @@
       ? `<div class="probe-tabs">${groupEdgesList.map(e => `<button type="button" data-select-probe="${esc(e.probeKey || '')}" aria-pressed="${e.probeKey === currentEdge.probeKey}">${esc(e.probeKey || '静态')}</button>`).join('')}</div>`
       : '';
     if (!currentEdge.probeKey) {
-      body.innerHTML = probeTabs + '<div class="notice">此连线为纯拓扑连线，未绑定 Netdata 探测键。点击右上角「编辑」可绑定探测。</div>';
+      const sm = Number(currentEdge.staticMs);
+      const smHtml = Number.isFinite(sm) && sm > 0
+        ? `<dl class="kpi-grid"><div class="kpi-box"><dt>固定参考延迟（手动配置）</dt><dd style="color:var(--good-soft)">~${num(sm, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>已计入端到端总延迟累加与最快路线排序</small></div></dl>`
+        : '<div class="notice">此连线为纯展示静态连线，未绑定实时探测。点击右上角「编辑」可设置固定参考延迟以参与总路线计算。</div>';
+      body.innerHTML = probeTabs + smHtml;
       return;
     }
     const st = getProbeStatus(currentEdge.probeKey);
@@ -3982,16 +3997,17 @@
       const mgrCard = '';
       const formHtml = editingItem?.kind === 'edge' ? (() => {
         const e = editingItem.data;
-        const isStatic = !e.probeKey && !e.id;
+        const isStatic = !e.probeKey;
         const mp = e.probeKey ? managedMap.get(e.probeKey) : null;
         const mpMode = mp?.mode || 'tcp_only';
         const agOptsHtml = mp ? probeMgr.agents.map(a => `<option value="${esc(a.id)}"${a.id === mp.agent ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)})</option>`).join('') : '';
         return `<form class="ed-form" id="edge-form">
-          <div style="font-size:.86rem;font-weight:600">${isStatic ? '新增纯展示多跳连线（无探测数据）' : '修改连线与探测信息'}</div>
+          <div style="font-size:.86rem;font-weight:600">${isStatic ? (e.id ? '修改静态 / 参考延迟连线' : '新增纯展示 / 参考延迟连线') : '修改连线与探测信息'}</div>
           <div class="ed-row">
             <div class="field"><label>起点节点</label><select name="from">${nodeOpts(e.from)}</select></div>
             <div class="field"><label>终点节点</label><select name="to">${nodeOpts(e.to)}</select></div>
           </div>
+          ${isStatic ? `<div class="field"><label>固定参考延迟 ms（可选，留空显示「静态连线」）</label><input name="staticMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? esc(e.staticMs) : ''}" placeholder="如 32（填写后将计入总路线延迟与最快排序）"></div>` : ''}
           ${mp ? `<div class="ed-row">
             <div class="field"><label>发包机器</label><select name="probeAgent">${agOptsHtml}</select></div>
             <div class="field"><label>探测方式（TCP / ICMP）</label><select name="probeMode" id="ef-probe-mode">
@@ -4053,10 +4069,13 @@
       const staticListHtml = staticEdges.map(e => `
         <div class="ed-item">
           <div class="ed-item-main">
-            <div class="ed-item-title">${esc(allNodes.find(n => n.id === e.from)?.name || e.from)} → ${esc(allNodes.find(n => n.id === e.to)?.name || e.to)} <span class="ed-tag">纯展示</span></div>
-            <div class="ed-item-sub">${esc(e.ipMask || '仅用于表达多跳落地层级')}</div>
+            <div class="ed-item-title">${esc(allNodes.find(n => n.id === e.from)?.name || e.from)} → ${esc(allNodes.find(n => n.id === e.to)?.name || e.to)} ${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? `<span class="ed-tag">参考 ~${num(Number(e.staticMs), 1)} ms</span>` : '<span class="ed-tag">纯展示</span>'}</div>
+            <div class="ed-item-sub">${esc(e.ipMask || (Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '已计入端到端总延迟与路线排序' : '仅用于表达多跳落地层级'))}</div>
           </div>
-          <button type="button" class="btn btn-xs btn-danger" data-del-edge="${esc(e.id)}">删</button>
+          <div style="display:flex;gap:5px;flex-shrink:0">
+            <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">编辑</button>
+            <button type="button" class="btn btn-xs btn-danger" data-del-edge="${esc(e.id)}">删</button>
+          </div>
         </div>`).join('');
 
       host.innerHTML = mgrCard + formHtml +
@@ -4280,13 +4299,15 @@
       promoteAutoEdge(id); promoteAutoNode(from); promoteAutoNode(to);
       const trafficKey = String(fd.get('trafficKey') || '').trim();
       const warnMs = Number(fd.get('warnMs')), badMs = Number(fd.get('badMs'));
+      const staticMs = Number(fd.get('staticMs'));
       const prevEdge = config.edges.find(e => e.id === id);
       const payload = {
         id, from, to, probeKey:pk, ipMask:String(fd.get('ipMask')).trim(),
         ...(trafficKey ? {trafficKey} : {}),
         ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {}),
         ...(Number.isFinite(warnMs) && warnMs > 0 ? {warnMs} : {}),
-        ...(Number.isFinite(badMs) && badMs > 0 ? {badMs} : {})
+        ...(Number.isFinite(badMs) && badMs > 0 ? {badMs} : {}),
+        ...(!pk && Number.isFinite(staticMs) && staticMs > 0 && staticMs <= 5000 ? {staticMs: Math.round(staticMs * 10) / 10} : {})
       };
       const idx = config.edges.findIndex(e => e.id === id);
       if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);

@@ -27,13 +27,18 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
     def test_sanitize_public_topology_blocks_ipv6_domains_and_unknown_fields(self):
         topo = {
             "nodes": [{"id": "n1", "name": "HK", "subtitle": "落地 · 2001:db8:abcd::99", "secret": "leak"}],
-            "edges": [{"id": "e1", "from": "n1", "to": "n2", "ipMask": "2001:db8::1", "warnMs": 15, "badMs": 30, "host": "secret.example.com"}],
+            "edges": [
+                {"id": "e1", "from": "n1", "to": "n2", "ipMask": "2001:db8::1", "warnMs": 15, "badMs": 30, "staticMs": 32.56, "host": "secret.example.com"},
+                {"id": "e2", "from": "n1", "to": "n2", "staticMs": -5},
+            ],
         }
         clean = probe_api.sanitize_public_topology(topo)
         self.assertEqual(clean["nodes"][0]["subtitle"], "")
         self.assertNotIn("secret", clean["nodes"][0])
         self.assertEqual(clean["edges"][0]["ipMask"], "已脱敏")
         self.assertEqual(clean["edges"][0]["warnMs"], 15)
+        self.assertEqual(clean["edges"][0]["staticMs"], 32.6)
+        self.assertNotIn("staticMs", clean["edges"][1])
         self.assertNotIn("host", clean["edges"][0])
 
     def test_fast_scrub_exact_match(self):

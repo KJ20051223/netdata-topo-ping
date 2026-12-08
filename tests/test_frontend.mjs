@@ -37,6 +37,8 @@ assert.match(html, /data-edit-agent/, 'agents tab must allow editing machines in
 assert.match(html, /data-edit-probe/, 'userping tab must allow editing existing probes');
 assert.match(html, /data-move-mini/, 'mini-grid must support touch-friendly manual sorting');
 assert.match(html, /function reorderEdgeOrder/, 'mini-grid and editor must share edge reorder logic');
+assert.match(html, /item\.staticMs\s*=/, 'normalizeConfig must preserve staticMs');
+assert.match(html, /name="staticMs"/, 'static edge form must expose staticMs input');
 console.log('[OK] frontend audit fix assertions passed');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host

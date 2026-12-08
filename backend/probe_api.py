@@ -417,7 +417,7 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
 
 _SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)", re.IGNORECASE)
 _NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
-_EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs")
+_EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs", "staticMs")
 _SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag")
 
 
@@ -442,6 +442,15 @@ def sanitize_public_topology(topo):
         im = ce.get("ipMask")
         if isinstance(im, str) and _SENSITIVE_TEXT_RE.search(im):
             ce["ipMask"] = "已脱敏"
+        if "staticMs" in ce:
+            try:
+                sm = float(ce["staticMs"])
+                if 0 < sm <= 5000:
+                    ce["staticMs"] = round(sm, 1)
+                else:
+                    ce.pop("staticMs", None)
+            except Exception:
+                ce.pop("staticMs", None)
         edges.append(ce)
     settings = topo.get("settings")
     clean_settings = {k: settings[k] for k in _SETTING_KEYS if k in settings} if isinstance(settings, dict) else {}
