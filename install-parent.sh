@@ -91,8 +91,11 @@ fetch_file "deploy/netdata/agent-ingest-plugin.py" "/usr/local/bin/agent-ingest-
 chmod 644 "${WEB_DIR}/index.html" "${APP_DIR}/probe_api.py"
 chmod 755 /usr/local/bin/light-probe-plugin.py /usr/local/bin/agent-ingest-plugin.py
 
-PLUG_DIR="/usr/libexec/netdata/plugins.d"
-[[ -d "/opt/netdata/usr/libexec/netdata/plugins.d" ]] && PLUG_DIR="/opt/netdata/usr/libexec/netdata/plugins.d"
+PLUG_DIR=""
+for d in "/opt/netdata/usr/libexec/netdata/plugins.d" "/usr/libexec/netdata/plugins.d" "/usr/lib/netdata/plugins.d"; do
+  if [[ -d "$d" ]]; then PLUG_DIR="$d"; break; fi
+done
+[[ -n "${PLUG_DIR}" ]] || PLUG_DIR="/usr/libexec/netdata/plugins.d"
 mkdir -p "${PLUG_DIR}"
 printf '#!/bin/sh\nexec /usr/bin/python3 /usr/local/bin/light-probe-plugin.py "$@"\n' > "${PLUG_DIR}/light_probe.plugin"
 printf '#!/bin/sh\nexport AGENT_METRICS_FILE="/run/netdata-topo-api/agent_metrics.json"\nexec /usr/bin/python3 /usr/local/bin/agent-ingest-plugin.py "$@"\n' > "${PLUG_DIR}/agent_ingest.plugin"
@@ -219,6 +222,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now netdata-topo-api
 systemctl restart netdata-topo-api
+systemctl restart netdata || true
 
 echo "[5/5] 正在配置安全加固 Nginx 反代与接口白名单..."
 cat > /etc/nginx/conf.d/netdata-topo-zones.conf <<'EOF'

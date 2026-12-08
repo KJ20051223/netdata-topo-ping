@@ -177,7 +177,18 @@ class ParentClient:
                 self.conn.request(method, self.prefix + path, body=raw_body, headers=hdrs)
                 resp = self.conn.getresponse()
                 data = resp.read()
-                return resp.status, dict(resp.getheaders()), data
+                rhdrs = dict(resp.getheaders())
+                if resp.status in (301, 302, 307, 308) and attempt == 0:
+                    loc = rhdrs.get("Location") or rhdrs.get("location") or ""
+                    lu = urlparse(loc)
+                    if lu.scheme in ("http", "https") and lu.hostname and lu.hostname.lower() == self.host.lower():
+                        self.scheme = lu.scheme
+                        self.port = lu.port or (443 if self.scheme == "https" else 80)
+                        try: self.conn.close()
+                        except Exception: pass
+                        self.conn = None
+                        continue
+                return resp.status, rhdrs, data
             except Exception:
                 try:
                     if self.conn: self.conn.close()

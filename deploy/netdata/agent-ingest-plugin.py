@@ -4,7 +4,12 @@ from probe_api.py (agent_metrics.json) into Netdata dbengine charts."""
 import json, os, re, signal, sys, time
 
 UPDATE_EVERY = max(1, int(sys.argv[1])) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
-METRICS_FILE = os.environ.get("AGENT_METRICS_FILE", "/run/netdata-topo-api/agent_metrics.json" if os.path.isdir("/run/netdata-topo-api") else "/opt/netdata-topo-api/data/agent_metrics.json")
+_ENV_METRICS_FILE = os.environ.get("AGENT_METRICS_FILE", "").strip()
+_CANDIDATE_METRICS = (
+    (_ENV_METRICS_FILE,) if _ENV_METRICS_FILE
+    else ("/run/netdata-topo-api/agent_metrics.json", "/opt/netdata-topo-api/data/agent_metrics.json")
+)
+METRICS_FILE = _CANDIDATE_METRICS[0]
 OBSOLETE_SEC = 60.0
 SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
 
@@ -117,22 +122,34 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None, tra
             last_ts.pop(old_k, None)
     return write_lines(out)
 
+def _pick_metrics_file():
+    for p in _CANDIDATE_METRICS:
+        if os.path.isfile(p):
+            return p
+    return _CANDIDATE_METRICS[0]
+
 def main():
-    emitted, cache, tcache, lcache, last_ts, last_stat = {}, {}, {}, {}, {}, None
+    emitted, cache, tcache, lcache, last_ts, last_stat, perm_warned = {}, {}, {}, {}, {}, None, False
     next_tick = time.monotonic()
     while running:
+        mpath = _pick_metrics_file()
         try:
-            st = os.stat(METRICS_FILE)
-            sig = (st.st_mtime_ns, st.st_ino)
+            st = os.stat(mpath)
+            sig = (mpath, st.st_mtime_ns, st.st_ino)
             if sig != last_stat:
-                with open(METRICS_FILE, "r", encoding="utf-8") as f:
+                with open(mpath, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 cache = data.get("probes") if isinstance(data, dict) and isinstance(data.get("probes"), dict) else {}
                 tcache = data.get("traffic") if isinstance(data, dict) and isinstance(data.get("traffic"), dict) else {}
                 lcache = data.get("trafficLinks") if isinstance(data, dict) and isinstance(data.get("trafficLinks"), dict) else {}
                 last_stat = sig
+                perm_warned = False
         except FileNotFoundError:
             cache, tcache, lcache, last_stat = {}, {}, {}, None
+        except PermissionError as err:
+            if not perm_warned:
+                perm_warned = True
+                sys.stderr.write(f"[agent-ingest] cannot read {mpath}: {err}\n")
         except Exception:
             pass
         if not emit_tick(cache, emitted, time.time(), last_ts, tcache, lcache):

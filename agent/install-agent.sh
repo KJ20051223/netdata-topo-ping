@@ -158,6 +158,7 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now "${SVC}"
+systemctl enable "${SVC}"
+systemctl restart "${SVC}"
 sleep 1
 systemctl is-active "${SVC}" >/dev/null && echo "[完成] 子节点 ${AGENT_ID} 已启动并连接到主控：${PARENT_URL}"
