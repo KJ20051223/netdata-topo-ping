@@ -1690,7 +1690,7 @@
     const agentKey = 'agent:' + node.id;
     if (trafficState.byHost.has(agentKey)) return agentKey;
     if (node.role === 'user') return null;
-    const keys = [...trafficState.byHost.keys()].filter(k => !k.startsWith('agent:'));
+    const keys = [...trafficState.byHost.keys()].filter(k => !k.startsWith('agent:') && !k.startsWith('link:'));
     if (!keys.length) return null;
     const name = String(node.name || '').trim().toLowerCase();
     const id = String(node.id || '').toLowerCase();
@@ -1736,9 +1736,9 @@
       const m = lbl.match(/^(in|out),tunnel\.([^@]+)(?:@(.+))?$/);
       if (!m) return;
       const dir = m[1], rawT = m[2], guid = m[3] || 'local';
-      const isAg = rawT.startsWith('agent_');
-      const tunnel = isAg ? rawT.slice(6) : rawT;
-      const host = isAg ? ('agent:' + tunnel) : (nodesMap[guid] || guid);
+      const isAg = rawT.startsWith('agent_'), isLk = rawT.startsWith('link_');
+      const tunnel = isAg ? rawT.slice(6) : isLk ? rawT.slice(5) : rawT;
+      const host = isAg ? ('agent:' + tunnel) : isLk ? ('link:' + tunnel) : (nodesMap[guid] || guid);
       const id = `${tunnel}@${host}`;
       if (!pairs.has(id)) pairs.set(id, {id, tunnel, host, guid, inCol:-1, outCol:-1});
       pairs.get(id)[dir === 'in' ? 'inCol' : 'outCol'] = idx;
@@ -1883,7 +1883,8 @@
     const devUser = isDeviceUser(fromNode);
     if (fromNode?.role === 'user' && !devUser) return null;
     const list = Array.isArray(edgeOrList) ? edgeOrList : [edgeOrList];
-    const explicitKey = list.map(e => e?.trafficKey).find(Boolean);
+    const explicitKey = list.map(e => e?.trafficKey).find(Boolean)
+      || list.map(e => e?.probeKey ? `${e.probeKey}@link:${e.probeKey}` : '').find(k => k && trafficState.live.has(k));
     if (explicitKey && trafficState.live.has(explicitKey)) {
       const tr = trafficState.live.get(explicitKey);
       const h = trafficState.byHost.get(tr.host);
@@ -1893,8 +1894,8 @@
       return {key:tr.id, label:tr.tunnel, host:tr.host, inKbps:tr.inKbps, outKbps:tr.outKbps, totalKbps:tr.totalKbps, choices};
     }
     const explicitHost = list.map(e => e?.trafficHost).find(Boolean);
-    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null)
-      || (devUser ? (matchNodeHostName(toNode) || matchNodeHostName(fromNode)) : (matchNodeHostName(fromNode) || matchNodeHostName(toNode)));
+    if (devUser && !explicitHost) return null;
+    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null) || matchNodeHostName(fromNode) || matchNodeHostName(toNode);
     const agg = host ? trafficState.byHost.get(host) : null;
     if (!agg || !agg.items.length) return null;
     const choices = agg.items.length > 1

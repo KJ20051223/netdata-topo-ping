@@ -34,6 +34,65 @@ read_uptime() {
   printf '%s' "$up"
 }
 
+sync_nft_acct() {
+  command -v nft >/dev/null 2>&1 || return 0
+  [ "${LINK_ACCT:-1}" = "0" ] && return 0
+  local nf="$TMP_DIR/sr_acct.nft"
+  {
+    echo "table inet sr_acct {"
+    while IFS="$(printf '\t')" read -r k _m h _p; do
+      [ -z "$k" ] && continue
+      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
+      local ck
+      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
+      echo "  counter c_${ck}_in {}"
+      echo "  counter c_${ck}_out {}"
+    done < "$TMP_DIR/jobs.tsv"
+    echo "  chain acct_out { type filter hook output priority filter - 10; policy accept;"
+    while IFS="$(printf '\t')" read -r k _m h _p; do
+      [ -z "$k" ] && continue
+      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
+      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
+      echo "    ip daddr ${h} counter name \"c_${ck}_in\""
+    done < "$TMP_DIR/jobs.tsv"
+    echo "  }"
+    echo "  chain acct_in { type filter hook input priority filter - 10; policy accept;"
+    while IFS="$(printf '\t')" read -r k _m h _p; do
+      [ -z "$k" ] && continue
+      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
+      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
+      echo "    ip saddr ${h} counter name \"c_${ck}_out\""
+    done < "$TMP_DIR/jobs.tsv"
+    echo "  }"
+    echo "  chain acct_fwd { type filter hook forward priority filter - 10; policy accept;"
+    while IFS="$(printf '\t')" read -r k _m h _p; do
+      [ -z "$k" ] && continue
+      printf '%s\n' "$h" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || continue
+      ck=$(printf '%s' "$k" | tr -c 'A-Za-z0-9_' '_')
+      echo "    ip daddr ${h} counter name \"c_${ck}_in\""
+      echo "    ip saddr ${h} counter name \"c_${ck}_out\""
+    done < "$TMP_DIR/jobs.tsv"
+    echo "  }"
+    echo "}"
+  } > "$nf"
+  if ! cmp -s "$nf" "$TMP_DIR/sr_acct.applied" 2>/dev/null || ! nft list table inet sr_acct >/dev/null 2>&1; then
+    nft delete table inet sr_acct 2>/dev/null || true
+    if nft -f "$nf" 2>/dev/null; then
+      cp "$nf" "$TMP_DIR/sr_acct.applied"
+      rm -f "$TMP_DIR/prev_acct.tsv"
+    fi
+  fi
+}
+
+read_nft_links() {
+  command -v nft >/dev/null 2>&1 || return 0
+  [ "${LINK_ACCT:-1}" = "0" ] && return 0
+  nft list counters table inet sr_acct 2>/dev/null | awk '
+    /counter c_/ { name=$2 }
+    /bytes / { for(i=1;i<=NF;i++) if($i=="bytes"){ print name, $(i+1); break } }
+  ' > "$TMP_DIR/cur_acct.tsv"
+}
+
 probe_one() {
   local key="$1" mode="$2" host="$3" port="$4" outf="$5"
   local st="" lat="" sent="" rcv="" rtt=""
@@ -84,6 +143,7 @@ poll_desired() {
       p=$(printf '%s' "$item" | jsonfilter -e '@.port' 2>/dev/null)
       [ -n "$k" ] && [ -n "$h" ] && printf '%s\t%s\t%s\t%s\n' "$k" "${m:-icmp}" "$h" "${p:-0}"
     done > "$TMP_DIR/jobs.tsv"
+    sync_nft_acct
   else
     rm -f "$body.new"
   fi
@@ -100,6 +160,7 @@ while true; do
   if [ $((TICK % POLL_TICKS)) -eq 0 ]; then
     poll_desired
     IFACE=$(detect_iface)
+    [ -s "$TMP_DIR/jobs.tsv" ] && sync_nft_acct
   fi
   TICK=$((TICK + 1))
 
@@ -116,30 +177,52 @@ while true; do
   RES_JSON=""
   for f in "$TMP_DIR"/res_*.json; do
     [ -f "$f" ] || continue
-    line=$(cat "$f")
+    IFS= read -r line < "$f" || continue
     [ -n "$RES_JSON" ] && RES_JSON="${RES_JSON},${line}" || RES_JSON="$line"
   done
 
   TR_JSON=""
+  LINKS_JSON=""
   NOW_UP=$(read_uptime)
-  if [ -n "$IFACE" ]; then
-    CUR_BYTES=$(read_iface "$IFACE")
-    if [ -n "$CUR_BYTES" ] && [ -n "$PREV_BYTES" ]; then
-      TR_JSON=$(awk -v p="$PREV_BYTES" -v c="$CUR_BYTES" -v t0="$PREV_UP" -v t1="$NOW_UP" 'BEGIN{
-        split(p,a," "); split(c,b," "); dt=t1-t0;
-        if(dt>0.1){
-          drx=b[1]-a[1]; if(drx<0) drx=0;
-          dtx=b[2]-a[2]; if(dtx<0) dtx=0;
-          printf ",\"traffic\":{\"inKbps\":%.2f,\"outKbps\":%.2f}", drx*8/1000/dt, dtx*8/1000/dt;
-        }
-      }')
-    fi
-    PREV_BYTES="$CUR_BYTES"
+  CUR_BYTES=""
+  [ -n "$IFACE" ] && CUR_BYTES=$(read_iface "$IFACE")
+  if [ -n "$TRAFFIC_IFACE" ] && [ "${LINK_ACCT:-1}" != "0" ]; then
+    read_nft_links
+  else
+    : > "$TMP_DIR/cur_acct.tsv"
   fi
-  PREV_UP="$NOW_UP"
 
-  if [ -n "$RES_JSON" ] || [ -n "$TR_JSON" ]; then
-    PAYLOAD="{\"ts\":$(date +%s),\"results\":[${RES_JSON}]${TR_JSON}}"
+  [ -f "$TMP_DIR/prev_acct.tsv" ] || : > "$TMP_DIR/prev_acct.tsv"
+  EXTRA_JSON=$(awk -v p="$PREV_BYTES" -v c="$CUR_BYTES" -v t0="$PREV_UP" -v t1="$NOW_UP" '
+    BEGIN { dt = t1 - t0 }
+    FILENAME ~ /prev_acct/ { prev[$1]=$2; next }
+    FILENAME ~ /cur_acct/ { cur[$1]=$2; next }
+    {
+      k=$1; ck=k; gsub(/[^A-Za-z0-9_]/, "_", ck);
+      cin="c_" ck "_in"; cout="c_" ck "_out";
+      if ((cin in cur) && (cin in prev) && dt > 0.1) {
+        din = cur[cin] - prev[cin]; if (din < 0) din = 0;
+        dout = cur[cout] - prev[cout]; if (dout < 0) dout = 0;
+        if (n++) links = links ",";
+        links = links sprintf("\"%s\":{\"inKbps\":%.2f,\"outKbps\":%.2f}", k, din*8/1000/dt, dout*8/1000/dt);
+      }
+    }
+    END {
+      if (p != "" && c != "" && dt > 0.1) {
+        split(p,a," "); split(c,b," ");
+        drx = b[1] - a[1]; if (drx < 0) drx = 0;
+        dtx = b[2] - a[2]; if (dtx < 0) dtx = 0;
+        printf ",\"traffic\":{\"inKbps\":%.2f,\"outKbps\":%.2f}", drx*8/1000/dt, dtx*8/1000/dt;
+      }
+      if (links != "") printf ",\"trafficLinks\":{%s}", links;
+    }
+  ' "$TMP_DIR/prev_acct.tsv" "$TMP_DIR/cur_acct.tsv" "$TMP_DIR/jobs.tsv" 2>/dev/null)
+  [ -n "$CUR_BYTES" ] && PREV_BYTES="$CUR_BYTES"
+  PREV_UP="$NOW_UP"
+  [ -s "$TMP_DIR/cur_acct.tsv" ] && mv -f "$TMP_DIR/cur_acct.tsv" "$TMP_DIR/prev_acct.tsv"
+
+  if [ -n "$RES_JSON" ] || [ -n "$EXTRA_JSON" ]; then
+    PAYLOAD="{\"ts\":$(date +%s),\"results\":[${RES_JSON}]${EXTRA_JSON}}"
     curl -sS --http1.1 --connect-timeout 3 --max-time 5 -o /dev/null -X POST \
       -H "Authorization: Bearer ${AGENT_TOKEN}" -H "X-Agent-Id: ${AGENT_ID}" \
       -H "Content-Type: application/json" -d "$PAYLOAD" \

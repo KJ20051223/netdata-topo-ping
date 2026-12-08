@@ -211,13 +211,19 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             mod.emit_tick(sample, emitted, now + 2.0, last_ts)
             self.assertTrue(any("BEGIN ping_ag1-hk.host_packets_target" in l for l in captured))
             self.assertFalse(any("BEGIN portcheck_ag1-hk." in l for l in captured), f"Unexpected TCP re-emit: {captured}")
-            # Verify optional agent traffic emits isolated tunnel.agent_<id> chart
+            # Verify optional agent traffic and per-link traffic emit isolated charts
             captured.clear()
-            mod.emit_tick(sample, emitted, now + 2.5, last_ts, {"softrouter": {"inKbps": 1234.5, "outKbps": 456.7, "ts": now + 2.5}})
+            mod.emit_tick(
+                sample, emitted, now + 2.5, last_ts,
+                {"softrouter": {"inKbps": 1234.5, "outKbps": 456.7, "ts": now + 2.5}},
+                {"sr-gz": {"inKbps": 88.8, "outKbps": 222.2, "ts": now + 2.5}},
+            )
             self.assertTrue(any("CHART tunnel.agent_softrouter " in l for l in captured))
             self.assertTrue(any("SET in = 1234500" in l for l in captured))
+            self.assertTrue(any("CHART tunnel.link_sr-gz " in l for l in captured))
+            self.assertTrue(any("SET out = 222200" in l for l in captured))
             captured.clear()
-            mod.emit_tick({}, emitted, now + 3.0, last_ts, {})
+            mod.emit_tick({}, emitted, now + 3.0, last_ts, {}, {})
             self.assertTrue(any(l.endswith(" 'obsolete'") for l in captured))
         finally:
             mod.write_lines = orig_w

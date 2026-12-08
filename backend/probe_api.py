@@ -21,6 +21,7 @@ AGENT_METRICS_LOCK = threading.Lock()
 _TRAFFIC_MEM = None
 _AGENT_METRICS = {}
 _AGENT_TRAFFIC = {}
+_AGENT_LINK_TRAFFIC = {}
 _AGENT_METRICS_LAST_FLUSH = 0.0
 _AGENT_SEEN = {}
 _JSON_CACHE = {}
@@ -440,6 +441,8 @@ def _preload_agent_metrics():
                     _AGENT_METRICS.update(data["probes"])
                 if isinstance(data.get("traffic"), dict):
                     _AGENT_TRAFFIC.update(data["traffic"])
+                if isinstance(data.get("trafficLinks"), dict):
+                    _AGENT_LINK_TRAFFIC.update(data["trafficLinks"])
     except Exception:
         pass
 
@@ -451,7 +454,7 @@ def _flush_agent_metrics(force: bool = False):
     if not force and not is_tmpfs and (now - _AGENT_METRICS_LAST_FLUSH) < 0.8:
         return
     _AGENT_METRICS_LAST_FLUSH = now
-    save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS, "traffic": _AGENT_TRAFFIC}, mode=0o644)
+    save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS, "traffic": _AGENT_TRAFFIC, "trafficLinks": _AGENT_LINK_TRAFFIC}, mode=0o644)
 
 
 def public_agents(agents: list) -> list:
@@ -506,6 +509,9 @@ def _query_traffic_sum(after_ts: int, before_ts: int):
         if tname.startswith("agent_"):
             aid_s = tname[6:]
             key = f"{aid_s}@agent:{aid_s}"
+        elif tname.startswith("link_"):
+            lk_s = tname[5:]
+            key = f"{lk_s}@link:{lk_s}"
         else:
             key = f"{tname}@{nodes.get(mg, mg[:8])}"
         s = 0.0
@@ -717,7 +723,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"ok": False, "error": "Invalid JSON"})
         items = body.get("results") if isinstance(body, dict) else None
         traffic = body.get("traffic") if isinstance(body, dict) else None
-        if items is None and not isinstance(traffic, dict):
+        tlinks = body.get("trafficLinks") if isinstance(body, dict) else None
+        if items is None and not isinstance(traffic, dict) and not isinstance(tlinks, dict):
             return self.send_json(400, {"ok": False, "error": "results or traffic required"})
         if items is not None and not isinstance(items, list):
             return self.send_json(400, {"ok": False, "error": "results list required"})
@@ -759,8 +766,17 @@ class Handler(BaseHTTPRequestHandler):
                 in_k, out_k = _clamp_kbps(traffic.get("inKbps")), _clamp_kbps(traffic.get("outKbps"))
                 if in_k is not None and out_k is not None:
                     _AGENT_TRAFFIC[agent["id"]] = {"agent": agent["id"], "inKbps": in_k, "outKbps": out_k, "ts": now_ts}
+            if isinstance(tlinks, dict):
+                for lk, lv in list(tlinks.items())[:32]:
+                    lks = str(lk).strip()
+                    if lks in owned and isinstance(lv, dict):
+                        in_k, out_k = _clamp_kbps(lv.get("inKbps")), _clamp_kbps(lv.get("outKbps"))
+                        if in_k is not None and out_k is not None:
+                            _AGENT_LINK_TRAFFIC[lks] = {"key": lks, "agent": agent["id"], "inKbps": in_k, "outKbps": out_k, "ts": now_ts}
             for dead_k in [dk for dk, dv in _AGENT_METRICS.items() if dv.get("agent") == agent["id"] and dk not in owned]:
                 _AGENT_METRICS.pop(dead_k, None)
+            for dead_lk in [dk for dk, dv in _AGENT_LINK_TRAFFIC.items() if dv.get("agent") == agent["id"] and dk not in owned]:
+                _AGENT_LINK_TRAFFIC.pop(dead_lk, None)
             _flush_agent_metrics()
         self.send_json(200, {"ok": True, "accepted": accepted})
 
@@ -970,6 +986,7 @@ class Handler(BaseHTTPRequestHandler):
                 with AGENT_METRICS_LOCK:
                     for rk in removed_keys:
                         _AGENT_METRICS.pop(rk, None)
+                        _AGENT_LINK_TRAFFIC.pop(rk, None)
                     _AGENT_TRAFFIC.pop(aid, None)
                     _flush_agent_metrics(force=True)
             return self.send_json(200, {"ok": True, "deletedAgent": aid, "removedProbes": sorted(removed_keys)})
