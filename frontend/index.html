@@ -1685,9 +1685,12 @@
   const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), vol24h: new Map(), volByHost: new Map(), volAll: new Map(), volAllByHost: new Map(), sinceTs: 0, range: 0, available: false, next24h: 0, req24h: null };
 
   function matchNodeHostName(node) {
-    if (!node || node.role === 'user' || node.trafficHost === '__none__') return null;
+    if (!node || node.trafficHost === '__none__') return null;
     if (node.trafficHost && trafficState.byHost.has(node.trafficHost)) return node.trafficHost;
-    const keys = [...trafficState.byHost.keys()];
+    const agentKey = 'agent:' + node.id;
+    if (trafficState.byHost.has(agentKey)) return agentKey;
+    if (node.role === 'user') return null;
+    const keys = [...trafficState.byHost.keys()].filter(k => !k.startsWith('agent:'));
     if (!keys.length) return null;
     const name = String(node.name || '').trim().toLowerCase();
     const id = String(node.id || '').toLowerCase();
@@ -1732,8 +1735,10 @@
       if (typeof lbl !== 'string') return;
       const m = lbl.match(/^(in|out),tunnel\.([^@]+)(?:@(.+))?$/);
       if (!m) return;
-      const dir = m[1], tunnel = m[2], guid = m[3] || 'local';
-      const host = nodesMap[guid] || guid;
+      const dir = m[1], rawT = m[2], guid = m[3] || 'local';
+      const isAg = rawT.startsWith('agent_');
+      const tunnel = isAg ? rawT.slice(6) : rawT;
+      const host = isAg ? ('agent:' + tunnel) : (nodesMap[guid] || guid);
       const id = `${tunnel}@${host}`;
       if (!pairs.has(id)) pairs.set(id, {id, tunnel, host, guid, inCol:-1, outCol:-1});
       pairs.get(id)[dir === 'in' ? 'inCol' : 'outCol'] = idx;
@@ -2452,7 +2457,7 @@
     const showRouteTag = Boolean(config.settings.showRouteTag);
     const structSig = [
       isLightTheme() ? 'L' : 'D', style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
-      nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n) && n.role !== 'user')}`).join(';'),
+      nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n))}`).join(';'),
       groups.map(g => `${g.id}|${g.items.length}`).join(';')
     ].join('#');
 
@@ -2617,11 +2622,11 @@
       const subText = node.subtitle || ROLE_LABELS[node.role] || '';
       const hostName = matchNodeHostName(node);
       const hostTraffic = hostName ? trafficState.byHost.get(hostName) : null;
-      const trafficPill = hostTraffic && !isUser
+      const trafficPill = hostTraffic
         ? `<g transform="translate(${NODE_W - 14},${NODE_H - 12})"><text class="node-traffic-badge" text-anchor="end">⇄ ${esc(formatRate(hostTraffic.totalKbps))}</text></g>`
         : '';
-      const ringMarkup = `<circle class="status-ring" cx="${NODE_W - 20}" cy="${hostTraffic && !isUser ? 26 : NODE_H / 2}" r="4.8" fill="none" stroke="${dotColor}" stroke-width="1.3"${(st === 'good' || st === 'warn' || st === 'bad') ? '' : ' style="display:none"'}/>`;
-      const dotY = hostTraffic && !isUser ? 26 : NODE_H / 2;
+      const ringMarkup = `<circle class="status-ring" cx="${NODE_W - 20}" cy="${hostTraffic ? 26 : NODE_H / 2}" r="4.8" fill="none" stroke="${dotColor}" stroke-width="1.3"${(st === 'good' || st === 'warn' || st === 'bad') ? '' : ' style="display:none"'}/>`;
+      const dotY = hostTraffic ? 26 : NODE_H / 2;
       const iconBox = isUser
         ? `<rect x="14" y="18" width="38" height="38" rx="10" fill="${pal.userBoxBg}" stroke="${pal.userBoxStroke}" stroke-width="1"/>
         <g transform="translate(23,27)" fill="none" stroke="${pal.userIcon}" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
@@ -2637,7 +2642,7 @@
         ${iconBox}
         <text x="64" y="32" fill="${pal.nodeTitle}" font-size="14.5" font-weight="640" letter-spacing="-0.01em">${esc(node.name.slice(0, 14))}</text>
         <g transform="translate(64,43)">${flag}</g>
-        <text x="88" y="53" fill="${pal.nodeSub}" font-size="11.5">${esc(subText.slice(0, hostTraffic && !isUser ? 10 : 15))}</text>
+        <text x="88" y="53" fill="${pal.nodeSub}" font-size="11.5">${esc(subText.slice(0, hostTraffic ? 10 : 15))}</text>
         ${ringMarkup}
         <circle class="status-halo" cx="${NODE_W - 20}" cy="${dotY}" r="8.2" fill="${dotColor}" opacity="0.22"/>
         <circle class="status-dot" cx="${NODE_W - 20}" cy="${dotY}" r="4.6" fill="${dotColor}"/>
@@ -3681,7 +3686,7 @@
             <div class="field"><label>地区国旗</label><select name="flag">${flagOpts.replace(`value="${n.flag || 'CN'}"`, `value="${n.flag || 'CN'}" selected`)}</select></div>
             <div class="field"><label>副标题 / 备注</label><input name="subtitle" value="${esc(n.subtitle || '')}" placeholder="如 落地 · 203.0.*.*"></div>
           </div>
-          ${trafficState.byHost.size && n.role !== 'user' ? `<div class="field"><label>绑定流量主机（节点右下角整机隧道速率）</label><select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>自动按节点名匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>不显示流量</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select></div>` : ''}
+          ${trafficState.byHost.size ? `<div class="field"><label>绑定流量主机（节点右下角整机实时速率）</label><select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>自动按节点名/Agent匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>不显示流量</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select></div>` : ''}
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
             <button type="submit" class="btn btn-primary">保存节点</button>
@@ -3754,7 +3759,7 @@
           </div>
           <div class="ed-row">
             <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required placeholder="如 日本东京 / 香港入口"></div>
-            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" style="flex:0 0 88px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option></select></div></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" style="flex:0 0 96px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option><option value="user">用户端</option></select></div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <span class="meta-line" style="font-size:.72rem">${esc(probeMgr.msg || '目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速')}</span>

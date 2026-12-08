@@ -15,6 +15,7 @@ AGENT_ID = os.environ.get("TOPO_AGENT_ID", "").strip()
 AGENT_TOKEN = os.environ.get("TOPO_AGENT_TOKEN", "").strip()
 POLL_SEC = max(3.0, float(os.environ.get("TOPO_POLL_SEC", "10")))
 PUSH_SEC = max(1.0, float(os.environ.get("TOPO_PUSH_SEC", "1")))
+TRAFFIC_IFACE = os.environ.get("TOPO_TRAFFIC_IFACE", "").strip()
 BLOCK_PRIVATE = os.environ.get("BLOCK_PRIVATE_IPS", "1") != "0"
 MAX_WORKERS = max(6, min(32, int(os.environ.get("TOPO_WORKERS", "12"))))
 INSECURE_TLS = os.environ.get("TOPO_INSECURE_TLS", "0") == "1"
@@ -218,6 +219,23 @@ def _run_icmp_job(job: dict, seq: int):
         with _inflight_lock:
             _inflight.discard(("icmp", key))
 
+def _read_iface_bytes(iface: str):
+    if not iface:
+        return None
+    try:
+        with open("/proc/net/dev", "r", encoding="utf-8") as f:
+            for line in f:
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                if k.strip() == iface:
+                    parts = v.split()
+                    if len(parts) >= 9:
+                        return int(parts[0]), int(parts[8])
+    except Exception:
+        pass
+    return None
+
 def main():
     if not (PARENT_URL and AGENT_ID and AGENT_TOKEN):
         sys.stderr.write("TOPO_PARENT_URL, TOPO_AGENT_ID, TOPO_AGENT_TOKEN are required\n")
@@ -228,6 +246,7 @@ def main():
     jobs, etag, seq = [], "", 1
     next_poll, next_push = 0.0, time.monotonic() + PUSH_SEC
     poll_fail, push_fail = 0, 0
+    prev_if = (_read_iface_bytes(TRAFFIC_IFACE), time.monotonic()) if TRAFFIC_IFACE else (None, 0.0)
     print(f"[topo-agent] started id={AGENT_ID} parent={PARENT_URL}", flush=True)
     while running:
         now = time.monotonic()
@@ -275,9 +294,21 @@ def main():
             with _res_lock:
                 batch = list(_pending_results.values())
                 _pending_results.clear()
-            if batch:
+            tr_obj = None
+            if TRAFFIC_IFACE:
+                cur_b = _read_iface_bytes(TRAFFIC_IFACE)
+                if cur_b and prev_if[0] and now > prev_if[1]:
+                    dt = now - prev_if[1]
+                    drx = max(0, cur_b[0] - prev_if[0][0])
+                    dtx = max(0, cur_b[1] - prev_if[0][1])
+                    tr_obj = {"inKbps": round(drx * 8.0 / 1000.0 / dt, 2), "outKbps": round(dtx * 8.0 / 1000.0 / dt, 2)}
+                prev_if = (cur_b, now)
+            if batch or tr_obj:
                 try:
-                    st, _, _ = client._req("POST", "/api/agent/ingest", body={"ts": int(time.time()), "results": batch})
+                    payload = {"ts": int(time.time()), "results": batch}
+                    if tr_obj:
+                        payload["traffic"] = tr_obj
+                    st, _, _ = client._req("POST", "/api/agent/ingest", body=payload)
                     if st in (200, 204):
                         push_fail = 0
                         next_push = now + PUSH_SEC

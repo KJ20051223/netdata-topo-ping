@@ -28,9 +28,11 @@ def write_lines(lines):
         running = False
         return False
 
-def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None):
+def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None, traffic: dict = None):
     if last_ts is None:
         last_ts = {}
+    if traffic is None:
+        traffic = {}
     out, active = [], set()
     for key, rec in probes.items():
         if not isinstance(rec, dict) or not SAFE_KEY_RE.match(str(key)):
@@ -70,16 +72,34 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None):
                 if isinstance(rec.get("avgMs"), (int, float)):
                     out += [f"BEGIN {c_rt}", f"SET min = {int(round(float(rec.get('minMs') or 0) * 1000))}", f"SET max = {int(round(float(rec.get('maxMs') or 0) * 1000))}", f"SET avg = {int(round(float(rec['avgMs']) * 1000))}", "END"]
                 last_ts[(key, "icmp")] = icmp_ts
+    for aid, trec in traffic.items():
+        if not isinstance(trec, dict) or not SAFE_KEY_RE.match(str(aid)):
+            continue
+        ts = float(trec.get("ts") or 0)
+        if now - ts > OBSOLETE_SEC:
+            continue
+        cid = f"tunnel.agent_{aid}"
+        active.add(cid)
+        d_tr = f"CHART {cid} '' '{aid} traffic' 'kilobits/s' tunnel tunnel.traffic line 90050 {UPDATE_EVERY}"
+        if emitted.get(cid) != d_tr:
+            emitted[cid] = d_tr
+            out += [d_tr, "DIMENSION in '' absolute 1 1000", "DIMENSION out '' absolute 1 1000"]
+        if ts > float(last_ts.get((aid, "traffic")) or 0.0):
+            in_m = int(round(max(0.0, float(trec.get("inKbps") or 0.0)) * 1000))
+            out_m = int(round(max(0.0, float(trec.get("outKbps") or 0.0)) * 1000))
+            out += [f"BEGIN {cid}", f"SET in = {in_m}", f"SET out = {out_m}", "END"]
+            last_ts[(aid, "traffic")] = ts
     for old_cid in list(emitted.keys()):
         if old_cid not in active:
             out.append(emitted.pop(old_cid) + " 'obsolete'")
     for old_k in list(last_ts.keys()):
-        if (old_k[0] if isinstance(old_k, tuple) else old_k) not in probes:
+        base_k = old_k[0] if isinstance(old_k, tuple) else old_k
+        if base_k not in probes and base_k not in traffic:
             last_ts.pop(old_k, None)
     return write_lines(out)
 
 def main():
-    emitted, cache, last_ts, last_stat = {}, {}, {}, None
+    emitted, cache, tcache, last_ts, last_stat = {}, {}, {}, {}, None
     next_tick = time.monotonic()
     while running:
         try:
@@ -89,12 +109,13 @@ def main():
                 with open(METRICS_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 cache = data.get("probes") if isinstance(data, dict) and isinstance(data.get("probes"), dict) else {}
+                tcache = data.get("traffic") if isinstance(data, dict) and isinstance(data.get("traffic"), dict) else {}
                 last_stat = sig
         except FileNotFoundError:
-            cache, last_stat = {}, None
+            cache, tcache, last_stat = {}, {}, None
         except Exception:
             pass
-        if not emit_tick(cache, emitted, time.time(), last_ts):
+        if not emit_tick(cache, emitted, time.time(), last_ts, tcache):
             break
         next_tick += UPDATE_EVERY
         sleep_s = next_tick - time.monotonic()

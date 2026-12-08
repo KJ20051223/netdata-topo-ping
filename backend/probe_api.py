@@ -20,6 +20,7 @@ TRAFFIC_LOCK = threading.Lock()
 AGENT_METRICS_LOCK = threading.Lock()
 _TRAFFIC_MEM = None
 _AGENT_METRICS = {}
+_AGENT_TRAFFIC = {}
 _AGENT_METRICS_LAST_FLUSH = 0.0
 _AGENT_SEEN = {}
 _JSON_CACHE = {}
@@ -145,7 +146,7 @@ def validate_probe(body: dict, agents: list) -> dict:
             raise ValueError("TCP port must be between 1 and 65535")
     name = str(body.get("name", host)).strip()[:40] or host
     role = str(body.get("role", "user")).strip().lower()
-    if role not in ("user", "relay", "exit"):
+    if role not in ("user", "entry", "relay", "exit"):
         role = "user"
     flag = str(body.get("flag", "CN")).strip().upper()[:8] or "CN"
     return {"key": key, "agent": agent, "mode": mode, "host": host, "port": port, "name": name, "role": role, "flag": flag}
@@ -433,9 +434,12 @@ def _hash_token(tok: str) -> str:
 def _preload_agent_metrics():
     try:
         data = load_json(AGENT_METRICS_FILE, None)
-        if isinstance(data, dict) and isinstance(data.get("probes"), dict):
+        if isinstance(data, dict):
             with AGENT_METRICS_LOCK:
-                _AGENT_METRICS.update(data["probes"])
+                if isinstance(data.get("probes"), dict):
+                    _AGENT_METRICS.update(data["probes"])
+                if isinstance(data.get("traffic"), dict):
+                    _AGENT_TRAFFIC.update(data["traffic"])
     except Exception:
         pass
 
@@ -447,7 +451,7 @@ def _flush_agent_metrics(force: bool = False):
     if not force and not is_tmpfs and (now - _AGENT_METRICS_LAST_FLUSH) < 0.8:
         return
     _AGENT_METRICS_LAST_FLUSH = now
-    save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS}, mode=0o644)
+    save_json(AGENT_METRICS_FILE, {"updatedTs": time.time(), "probes": _AGENT_METRICS, "traffic": _AGENT_TRAFFIC}, mode=0o644)
 
 
 def public_agents(agents: list) -> list:
@@ -498,7 +502,12 @@ def _query_traffic_sum(after_ts: int, before_ts: int):
         dim, inst = dim_inst.split(",", 1)
         if dim not in ("in", "out") or not inst.startswith("tunnel."):
             continue
-        key = f"{inst[7:]}@{nodes.get(mg, mg[:8])}"
+        tname = inst[7:]
+        if tname.startswith("agent_"):
+            aid_s = tname[6:]
+            key = f"{aid_s}@agent:{aid_s}"
+        else:
+            key = f"{tname}@{nodes.get(mg, mg[:8])}"
         s = 0.0
         for r in rows:
             cell = r[ci] if ci < len(r) else None
@@ -707,7 +716,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self.send_json(400, {"ok": False, "error": "Invalid JSON"})
         items = body.get("results") if isinstance(body, dict) else None
-        if not isinstance(items, list):
+        traffic = body.get("traffic") if isinstance(body, dict) else None
+        if items is None and not isinstance(traffic, dict):
+            return self.send_json(400, {"ok": False, "error": "results or traffic required"})
+        if items is not None and not isinstance(items, list):
             return self.send_json(400, {"ok": False, "error": "results list required"})
         with LOCK:
             owned = {p["key"]: p for p in load_json(PROBES_FILE, []) if p.get("agent") == agent["id"]}
@@ -716,8 +728,11 @@ class Handler(BaseHTTPRequestHandler):
         def _clamp_ms(v):
             try: f = float(v); return round(max(0.0, min(60000.0, f)), 3)
             except Exception: return None
+        def _clamp_kbps(v):
+            try: f = float(v); return round(max(0.0, min(10_000_000.0, f)), 2)
+            except Exception: return None
         with AGENT_METRICS_LOCK:
-            for it in items[:64]:
+            for it in (items or [])[:64]:
                 if not isinstance(it, dict): continue
                 k = str(it.get("key") or "").strip()
                 if k not in owned: continue
@@ -740,6 +755,10 @@ class Handler(BaseHTTPRequestHandler):
                     rec["icmpTs"] = now_ts
                 _AGENT_METRICS[k] = rec
                 accepted += 1
+            if isinstance(traffic, dict):
+                in_k, out_k = _clamp_kbps(traffic.get("inKbps")), _clamp_kbps(traffic.get("outKbps"))
+                if in_k is not None and out_k is not None:
+                    _AGENT_TRAFFIC[agent["id"]] = {"agent": agent["id"], "inKbps": in_k, "outKbps": out_k, "ts": now_ts}
             for dead_k in [dk for dk, dv in _AGENT_METRICS.items() if dv.get("agent") == agent["id"] and dk not in owned]:
                 _AGENT_METRICS.pop(dead_k, None)
             _flush_agent_metrics()
@@ -951,6 +970,7 @@ class Handler(BaseHTTPRequestHandler):
                 with AGENT_METRICS_LOCK:
                     for rk in removed_keys:
                         _AGENT_METRICS.pop(rk, None)
+                    _AGENT_TRAFFIC.pop(aid, None)
                     _flush_agent_metrics(force=True)
             return self.send_json(200, {"ok": True, "deletedAgent": aid, "removedProbes": sorted(removed_keys)})
         if path == "/api/probes/topology":
