@@ -1260,7 +1260,7 @@
     ]
   };
   /*__DEFAULT_CONFIG_END__*/
-  const PERIOD = 1000, RETRY_BASE_MS = 5000, HISTORY_STEP_S = 5, TIMEOUT = 8000, RECENT_SECONDS = 300;
+  const PERIOD = 2000, RETRY_BASE_MS = 5000, HISTORY_STEP_S = 5, TIMEOUT = 14000, RECENT_SECONDS = 300;
   const TCP_METRICS = ['rtt','probe','failure'];
   const standalone = location.protocol === 'file:';
   const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit'});
@@ -2029,12 +2029,19 @@
 
   async function fetchTrafficLive(signal) {
     if (standalone || demoMode) return;
+    const deadline = new AbortController();
+    const abort = () => deadline.abort();
+    if (signal) {
+      signal.addEventListener('abort', abort, {once:true});
+      if (signal.aborted) abort();
+    }
+    const lim = setTimeout(abort, 6000);
     try {
       const params = new URLSearchParams({
         contexts:'tunnel.traffic', after:'-30', points:'30',
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const res = await fetch('/api/v3/data?' + params, {signal, headers:trafficAuthHeaders(), cache:'no-store'});
+      const res = await fetch('/api/v3/data?' + params, {signal:deadline.signal, headers:trafficAuthHeaders(), cache:'no-store'});
       if (!res.ok) return;
       const parsed = parseTrafficJson(await res.json());
       if (!parsed || !parsed.size) return;
@@ -2057,7 +2064,10 @@
         agg.items.push(rec);
       }
       appendTrafficLiveToHistory(parsed);
-    } catch {}
+    } catch {} finally {
+      clearTimeout(lim);
+      if (signal) signal.removeEventListener('abort', abort);
+    }
   }
 
   async function fetchTrafficHistory(selected, signal) {
@@ -5004,7 +5014,9 @@
     if (standalone || demoMode || document.hidden || !navigator.onLine) return;
     if (liveRequest) { restart = true; return; }
     const ctrl = new AbortController();
-    liveRequest = ctrl; updateButtons(); void updateHistory(); void updateBaseline(); void fetchTraffic24h();
+    const isInitialLoad = !attempted;
+    liveRequest = ctrl; updateButtons();
+    if (!isInitialLoad) { void updateHistory(); void updateBaseline(); void fetchTraffic24h(); }
     try {
       const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
       const useIncr = !manualRefresh && liveRing.end !== null && lastUpdate > 0 && (Date.now() - lastUpdate < 20000);
@@ -5047,6 +5059,11 @@
       if (fresh < activeProbeCount) setConnection('partial', '采样不完整', fresh ? '部分链路暂无最新 TCP 探测结果。' : 'Netdata 暂无活跃 TCP 探测结果，将继续读取。');
       else setConnection('online', '数据源已连接');
       renderAll(changed, !(changed || isNewBucket || trafficChanged));
+      if (isInitialLoad) {
+        setTimeout(() => void updateHistory(), 150);
+        setTimeout(() => void fetchTraffic24h(), 500);
+        setTimeout(() => void updateBaseline(), 950);
+      }
       if (activeSelection) {
         if (detailChartState.hover !== null || trafficChartState.hover !== null) {
           if (activeSelection.type === 'edge') drawDetailChart();

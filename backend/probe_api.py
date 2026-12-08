@@ -362,15 +362,30 @@ def scrub_netdata_payload(data: dict) -> dict:
     return data
 
 
-def fetch_netdata_raw(query_str: str, timeout: int = 15) -> bytes:
+def fetch_netdata_raw(query_str: str, timeout: int = 20) -> bytes:
     """Fetch Netdata /api/v3/data over a process-wide persistent HTTP keep-alive pool."""
     path = f"/api/v3/data?{query_str}"
     conn_cls = http.client.HTTPSConnection if _ND_SCHEME == "https" else http.client.HTTPConnection
     for attempt in range(2):
-        try:
-            conn = _ND_POOL.get_nowait()
-        except queue.Empty:
+        conn = None
+        if attempt == 0:
+            now_m = time.monotonic()
+            while True:
+                try:
+                    cand, ts_m = _ND_POOL.get_nowait()
+                except queue.Empty:
+                    break
+                if now_m - ts_m < 45.0:
+                    conn = cand
+                    break
+                try:
+                    cand.close()
+                except Exception:
+                    pass
+        if conn is None:
             conn = conn_cls(_ND_HOST, _ND_PORT, timeout=timeout)
+        else:
+            conn.timeout = timeout
         try:
             conn.request("GET", path, headers={"Connection": "keep-alive"})
             resp = conn.getresponse()
@@ -378,7 +393,7 @@ def fetch_netdata_raw(query_str: str, timeout: int = 15) -> bytes:
             if resp.status != 200:
                 raise RuntimeError(f"Netdata HTTP {resp.status}")
             try:
-                _ND_POOL.put_nowait(conn)
+                _ND_POOL.put_nowait((conn, time.monotonic()))
             except queue.Full:
                 conn.close()
             return body
@@ -895,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
         if fmt == "json2":
             clean_params["format"] = "json2"
         try:
-            raw_upstream = fetch_netdata_raw(urlencode(clean_params), timeout=15)
+            raw_upstream = fetch_netdata_raw(urlencode(clean_params), timeout=20)
             raw = scrub_netdata_fast_bytes(raw_upstream) if contexts in ALLOWED_PUBLIC_CONTEXTS else raw_upstream
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")

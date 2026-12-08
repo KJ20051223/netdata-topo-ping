@@ -304,6 +304,32 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         # Verify relay_exit role is accepted by sanitize_public_topology and validate_probe
         p = probe_api.validate_probe({"key": "ag-jp", "agent": "ag", "mode": "icmp", "host": "1.1.1.1", "name": "JP", "role": "relay_exit", "flag": "JP"}, [{"id": "ag", "name": "AG", "type": "agent"}])
         self.assertEqual(p["role"], "relay_exit")
+        # Verify fetch_netdata_raw discards idle sockets >45s and forces a fresh connection on retry
+        stale_closed = []
+        class _DeadConn:
+            def close(self): stale_closed.append(True)
+        while not probe_api._ND_POOL.empty():
+            try: probe_api._ND_POOL.get_nowait()
+            except Exception: break
+        probe_api._ND_POOL.put_nowait((_DeadConn(), probe_api.time.monotonic() - 120.0))
+        class _OkResp:
+            status = 200
+            def read(self): return b'{"ok":1}'
+        class _OkConn:
+            def __init__(self, *a, **kw): self.timeout = kw.get("timeout")
+            def request(self, *a, **kw): pass
+            def getresponse(self): return _OkResp()
+            def close(self): pass
+        orig_hc = probe_api.http.client.HTTPConnection
+        probe_api.http.client.HTTPConnection = _OkConn
+        try:
+            self.assertEqual(probe_api.fetch_netdata_raw("after=-30"), b'{"ok":1}')
+            self.assertEqual(len(stale_closed), 1)
+        finally:
+            probe_api.http.client.HTTPConnection = orig_hc
+            while not probe_api._ND_POOL.empty():
+                try: probe_api._ND_POOL.get_nowait()
+                except Exception: break
 
 
 if __name__ == "__main__":
