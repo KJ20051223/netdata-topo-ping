@@ -16,6 +16,49 @@ PUSH_SEC="${PUSH_SEC:-5}"
 POLL_TICKS="${POLL_TICKS:-12}"
 TMP_DIR="/tmp/netdata-topo-agent"
 mkdir -p "$TMP_DIR"
+ROOT_CA="$TMP_DIR/root-ca.pem"
+CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+
+extract_root_ca() {
+  case "$PARENT_URL" in https://*) ;; *) return 0 ;; esac
+  [ -r "$CA_BUNDLE" ] || return 0
+  local n lo hi mid
+  n=$(grep -c '^-----BEGIN CERTIFICATE-----' "$CA_BUNDLE" 2>/dev/null || echo 0)
+  [ "$n" -gt 1 ] 2>/dev/null || return 0
+  lo=1; hi="$n"
+  while [ "$lo" -lt "$hi" ]; do
+    mid=$(( (lo + hi) / 2 ))
+    awk -v s="$lo" -v e="$mid" '/^-----BEGIN CERTIFICATE-----/{i++} i>=s && i<=e{print}' "$CA_BUNDLE" > "$ROOT_CA.try"
+    if curl -sS --http1.1 --cacert "$ROOT_CA.try" --connect-timeout 3 --max-time 5 -o /dev/null "${PARENT_URL}/api/probes/meta" 2>/dev/null; then
+      hi="$mid"
+    else
+      lo=$((mid + 1))
+    fi
+  done
+  awk -v s="$lo" -v e="$lo" '/^-----BEGIN CERTIFICATE-----/{i++} i>=s && i<=e{print}' "$CA_BUNDLE" > "$ROOT_CA.new"
+  rm -f "$ROOT_CA.try"
+  if [ -s "$ROOT_CA.new" ] && curl -sS --http1.1 --cacert "$ROOT_CA.new" --connect-timeout 3 --max-time 5 -o /dev/null "${PARENT_URL}/api/probes/meta" 2>/dev/null; then
+    mv -f "$ROOT_CA.new" "$ROOT_CA"
+  else
+    rm -f "$ROOT_CA.new" "$ROOT_CA"
+  fi
+}
+
+curl_req() {
+  local rc
+  if [ -s "$ROOT_CA" ]; then
+    curl --cacert "$ROOT_CA" "$@"
+    rc=$?
+    if [ "$rc" -eq 60 ] || [ "$rc" -eq 77 ]; then
+      rm -f "$ROOT_CA"
+      extract_root_ca
+      [ -s "$ROOT_CA" ] && curl --cacert "$ROOT_CA" "$@" || curl "$@"
+      return $?
+    fi
+    return $rc
+  fi
+  curl "$@"
+}
 
 detect_iface() {
   if [ -n "$TRAFFIC_IFACE" ] && [ "$TRAFFIC_IFACE" != "auto" ]; then
@@ -111,8 +154,17 @@ probe_one() {
     local pout
     pout=$(ping -c 1 -W 2 "$host" 2>/dev/null)
     sent=1
-    rtt=$(printf '%s\n' "$pout" | awk -F'time=' '/time=/{split($2,a," "); print a[1]; exit}')
-    if [ -n "$rtt" ]; then rcv=1; else rcv=0; fi
+    case "$pout" in
+      *time=*)
+        rtt="${pout#*time=}"
+        rtt="${rtt%% *}"
+        rcv=1
+        ;;
+      *)
+        rtt=""
+        rcv=0
+        ;;
+    esac
   fi
   local j="{\"key\":\"${key}\""
   [ -n "$st" ] && j="${j},\"status\":\"${st}\""
@@ -125,11 +177,11 @@ probe_one() {
 poll_desired() {
   local hdr="$TMP_DIR/hdr" body="$TMP_DIR/desired.json" code
   if [ -n "$ETAG" ]; then
-    code=$(curl -sS --max-time 6 -D "$hdr" -o "$body.new" -w '%{http_code}' \
+    code=$(curl_req -sS --http1.1 --max-time 6 -D "$hdr" -o "$body.new" -w '%{http_code}' \
       -H "Authorization: Bearer ${AGENT_TOKEN}" -H "X-Agent-Id: ${AGENT_ID}" \
       -H "If-None-Match: ${ETAG}" "${PARENT_URL}/api/agent/desired" 2>/dev/null)
   else
-    code=$(curl -sS --max-time 6 -D "$hdr" -o "$body.new" -w '%{http_code}' \
+    code=$(curl_req -sS --http1.1 --max-time 6 -D "$hdr" -o "$body.new" -w '%{http_code}' \
       -H "Authorization: Bearer ${AGENT_TOKEN}" -H "X-Agent-Id: ${AGENT_ID}" \
       "${PARENT_URL}/api/agent/desired" 2>/dev/null)
   fi
@@ -155,12 +207,15 @@ IFACE=$(detect_iface)
 PREV_UP=$(read_uptime)
 PREV_BYTES=$([ -n "$IFACE" ] && read_iface "$IFACE")
 : > "$TMP_DIR/jobs.tsv"
+[ -s "$ROOT_CA" ] || extract_root_ca
 
 while true; do
   if [ $((TICK % POLL_TICKS)) -eq 0 ]; then
     poll_desired
     IFACE=$(detect_iface)
-    [ -s "$TMP_DIR/jobs.tsv" ] && sync_nft_acct
+    if [ -s "$TMP_DIR/jobs.tsv" ] && ! nft list table inet sr_acct >/dev/null 2>&1; then
+      sync_nft_acct
+    fi
   fi
   TICK=$((TICK + 1))
 
@@ -223,7 +278,7 @@ while true; do
 
   if [ -n "$RES_JSON" ] || [ -n "$EXTRA_JSON" ]; then
     PAYLOAD="{\"ts\":$(date +%s),\"results\":[${RES_JSON}]${EXTRA_JSON}}"
-    curl -sS --http1.1 --connect-timeout 3 --max-time 5 -o /dev/null -X POST \
+    curl_req -sS --http1.1 --connect-timeout 3 --max-time 5 -o /dev/null -X POST \
       -H "Authorization: Bearer ${AGENT_TOKEN}" -H "X-Agent-Id: ${AGENT_ID}" \
       -H "Content-Type: application/json" -d "$PAYLOAD" \
       "${PARENT_URL}/api/agent/ingest" >/dev/null 2>&1 || true
