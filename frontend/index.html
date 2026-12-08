@@ -227,7 +227,7 @@
     font-size: .73rem; color: var(--dim);
   }
   .topo-legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .legend-dash { width: 14px; height: 2px; border-top: 2px dotted var(--entry); display: inline-block; }
+  .legend-dash { width: 14px; height: 2px; border-top: 2px dotted var(--good); display: inline-block; }
   .topo-hud-right { pointer-events: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .hud-btn {
     padding: 4px 10px; border-radius: 999px;
@@ -265,13 +265,10 @@
   }
   .edge-g[data-flow="med"] .edge-path { stroke-width: 2.05; }
   .edge-g[data-flow="heavy"] .edge-path { stroke-width: 2.45; }
-  .edge-g[data-state="good"] .edge-path { stroke: rgba(74, 222, 159, 0.56); }
-  .edge-g.edge-user .edge-path { stroke: #e85d9e; stroke-dasharray: 4 6; animation: entryDash 1.4s linear infinite; }
-  .edge-g.edge-user[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.85); }
-  .edge-g.edge-user[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.9); }
-  .edge-g.edge-user:hover .edge-path, .edge-g.edge-user.hi .edge-path { stroke: #f472b6; stroke-width: 2.4; }
-  .edge-g[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.72); }
-  .edge-g[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.8); }
+  .edge-g[data-state="good"] .edge-path { stroke: rgba(74, 222, 159, 0.62); }
+  .edge-g.edge-user .edge-path { stroke-dasharray: 4 6; animation: entryDash 1.4s linear infinite; }
+  .edge-g[data-state="warn"] .edge-path { stroke: rgba(251, 191, 36, 0.8); }
+  .edge-g[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.86); }
   .edge-g:hover .edge-path, .edge-g.active .edge-path, .edge-g.hi .edge-path { stroke: #7dd3fc; stroke-width: 2.4; }
   .edge-g.hi-main .edge-path { stroke: #a5e3ff; stroke-width: 2.9; }
   .edge-pill-g { cursor: pointer; }
@@ -685,8 +682,9 @@
   [data-theme="light"] .node-g[data-role="user"]:hover .node-box, [data-theme="light"] .node-g[data-role="user"].hi .node-box { stroke: #c0266e; }
   [data-theme="light"] .edge-casing { stroke: #f0f4f6; }
   [data-theme="light"] .edge-path { stroke: #9aaeb9; }
-  [data-theme="light"] .edge-g[data-state="good"] .edge-path { stroke: rgba(8, 116, 94, 0.52); }
-  [data-theme="light"] .edge-g.edge-user .edge-path { stroke: #c0266e; }
+  [data-theme="light"] .edge-g[data-state="good"] .edge-path { stroke: rgba(8, 116, 94, 0.56); }
+  [data-theme="light"] .edge-g[data-state="warn"] .edge-path { stroke: rgba(151, 81, 10, 0.82); }
+  [data-theme="light"] .edge-g[data-state="bad"] .edge-path { stroke: rgba(168, 69, 98, 0.86); }
   [data-theme="light"] .edge-g:hover .edge-path, [data-theme="light"] .edge-g.active .edge-path, [data-theme="light"] .edge-g.hi .edge-path { stroke: #08745e; }
   [data-theme="light"] .edge-g.hi-main .edge-path { stroke: #065f4d; }
   [data-theme="light"] .edge-pill-bg { fill: rgba(244, 248, 249, 0.94); stroke: #c9d6db; }
@@ -2792,7 +2790,7 @@
         const m = edgeGroupMetrics(g);
         const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
         const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
-        const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : m.state === 'good' ? 'arr-good' : 'arr-def';
+        const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : m.state === 'good' ? 'arr-good' : 'arr-def';
         const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
         const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
         const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
@@ -2949,7 +2947,7 @@
     for (const {g, geom, m} of edgeModels) {
       const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
       const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
-      const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : m.state === 'good' ? 'arr-good' : 'arr-def';
+      const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : m.state === 'good' ? 'arr-good' : 'arr-def';
       const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
