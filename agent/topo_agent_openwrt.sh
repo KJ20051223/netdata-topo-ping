@@ -198,9 +198,14 @@ PREV_BYTES=$([ -n "$IFACE" ] && read_iface "$IFACE")
 [ -s "$ROOT_CA" ] || extract_root_ca
 
 while true; do
-  if [ $((TICK % POLL_TICKS)) -eq 0 ]; then
+  if [ $((TICK % POLL_TICKS)) -eq 0 ] || [ ! -s "$TMP_DIR/jobs.tsv" ]; then
+    [ -s "$ROOT_CA" ] || extract_root_ca
+    NEW_IFACE=$(detect_iface)
+    if [ -n "$NEW_IFACE" ] && [ "$NEW_IFACE" != "$IFACE" ]; then
+      IFACE="$NEW_IFACE"
+      [ -s "$TMP_DIR/jobs.tsv" ] && sync_nft_acct
+    fi
     poll_desired
-    IFACE=$(detect_iface)
     if [ -s "$TMP_DIR/jobs.tsv" ] && ! nft list table inet sr_acct >/dev/null 2>&1; then
       sync_nft_acct
     fi
