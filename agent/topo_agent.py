@@ -219,7 +219,20 @@ def _run_icmp_job(job: dict, seq: int):
         with _inflight_lock:
             _inflight.discard(("icmp", key))
 
+def _detect_default_iface():
+    try:
+        with open("/proc/net/route", "r", encoding="utf-8") as f:
+            for line in f.readlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 2 and cols[1] == "00000000":
+                    return cols[0]
+    except Exception:
+        pass
+    return ""
+
 def _read_iface_bytes(iface: str):
+    if iface == "auto":
+        iface = _detect_default_iface()
     if not iface:
         return None
     try:

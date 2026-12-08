@@ -1872,8 +1872,16 @@
     }
   }
 
+  function isDeviceUser(node) {
+    if (!node || node.role !== 'user') return false;
+    if (node.trafficHost && node.trafficHost !== '__none__') return true;
+    if (trafficState.byHost.has('agent:' + node.id)) return true;
+    return serverMeta.agents.some(a => a.id === node.id && a.type === 'agent');
+  }
+
   function resolveEdgeTraffic(edgeOrList, fromNode, toNode) {
-    if (fromNode?.role === 'user') return null;
+    const devUser = isDeviceUser(fromNode);
+    if (fromNode?.role === 'user' && !devUser) return null;
     const list = Array.isArray(edgeOrList) ? edgeOrList : [edgeOrList];
     const explicitKey = list.map(e => e?.trafficKey).find(Boolean);
     if (explicitKey && trafficState.live.has(explicitKey)) {
@@ -1885,7 +1893,8 @@
       return {key:tr.id, label:tr.tunnel, host:tr.host, inKbps:tr.inKbps, outKbps:tr.outKbps, totalKbps:tr.totalKbps, choices};
     }
     const explicitHost = list.map(e => e?.trafficHost).find(Boolean);
-    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null) || matchNodeHostName(fromNode) || matchNodeHostName(toNode);
+    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null)
+      || (devUser ? (matchNodeHostName(toNode) || matchNodeHostName(fromNode)) : (matchNodeHostName(fromNode) || matchNodeHostName(toNode)));
     const agg = host ? trafficState.byHost.get(host) : null;
     if (!agg || !agg.items.length) return null;
     const choices = agg.items.length > 1
@@ -2457,7 +2466,7 @@
     const showRouteTag = Boolean(config.settings.showRouteTag);
     const structSig = [
       isLightTheme() ? 'L' : 'D', style, showRouteTag, canvasEditMode, Boolean(layout.vertical), activeFilter || '',
-      nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n))}`).join(';'),
+      nodes.map(n => `${n.id}|${n.name}|${n.flag}|${n.role}|${n.subtitle || ''}|${n.x ?? ''}|${n.y ?? ''}|${Boolean(matchNodeHostName(n))}|${isDeviceUser(n) ? 1 : 0}`).join(';'),
       groups.map(g => `${g.id}|${g.items.length}`).join(';')
     ].join('#');
 
@@ -2518,7 +2527,7 @@
       }
       for (const g of groups) {
         const m = edgeGroupMetrics(g);
-        const isUserEdge = nodeMap.get(g.from)?.role === 'user';
+        const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
         const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
         const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
         const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
@@ -2654,7 +2663,7 @@
     let flowMarkup = '';
     for (const {g, geom, m} of edgeModels) {
       const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
-      const isUserEdge = nodeMap.get(g.from)?.role === 'user';
+      const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
       const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : isUserEdge ? 'arr-entry' : 'arr-def';
       const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
@@ -3497,10 +3506,13 @@
       const ag = data.agent;
       probeMgr.agents = [...probeMgr.agents.filter(a => a.id !== ag.id), ag];
       const base = location.origin;
-      const cmd = `curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/agent/install-agent.sh | sudo bash -s -- --url '${base}' --id '${ag.id}' --token '${data.agentToken}'`;
+      const ifaceFlag = payload.reportTraffic ? " --iface 'auto'" : '';
+      const cmd = `curl -fsSL https://raw.githubusercontent.com/KJ20051223/netdata-topo-ping/main/agent/install-agent.sh | sh -s -- --url '${base}' --id '${ag.id}' --token '${data.agentToken}'${ifaceFlag}`;
       probeMgr.newCmd = {id: ag.id, name: ag.name, cmd};
       if (!config.nodes.some(n => n.id === ag.id)) {
-        config.nodes.push({id: ag.id, name: ag.name, flag: ag.flag || payload.flag || 'CN', role: ag.role || payload.role || 'entry', subtitle: `${ROLE_LABELS[ag.role || payload.role || 'entry'] || '节点'} · Agent`});
+        const nodeObj = {id: ag.id, name: ag.name, flag: ag.flag || payload.flag || 'CN', role: ag.role || payload.role || 'entry', subtitle: `${ROLE_LABELS[ag.role || payload.role || 'entry'] || '节点'} · Agent`};
+        if (payload.reportTraffic) nodeObj.trafficHost = 'agent:' + ag.id;
+        config.nodes.push(nodeObj);
         saveConfig();
       }
       probeMgr.msg = `已创建节点「${ag.name}」(${ag.id})，在目标机器运行下方一键命令即可上线。`;
@@ -3735,7 +3747,8 @@
             <span style="font-size:.75rem;font-weight:600;color:var(--good)">一键接入命令 · ${esc(probeMgr.newCmd.name)}（仅显示一次）</span>
             <button type="button" class="btn btn-xs btn-primary" id="copy-agent-cmd">复制命令</button>
           </div>
-          <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>${httpWarn}
+          <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>
+          <div style="margin-top:4px;font-size:.69rem;color:var(--dim)">通用一键命令：自动适配 Linux (systemd) 与 OpenWrt 软路由 (免 Python / procd)；非 root 用户把 <code>sh</code> 改为 <code>sudo sh</code>。</div>${httpWarn}
         </div>` : '';
         const pullHtml = pullAgents.map(a => `
           <div class="ed-item">
@@ -3758,9 +3771,10 @@
             <button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button>
           </div>
           <div class="ed-row">
-            <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required placeholder="如 日本东京 / 香港入口"></div>
-            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" style="flex:0 0 96px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option><option value="user">用户端</option></select></div></div>
+            <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required placeholder="如 日本东京 / 家宽软路由"></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" id="ag-role-sel" style="flex:0 0 96px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option><option value="user">用户端</option></select></div></div>
           </div>
+          <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.78rem">同时上报本机实时网速（WAN 口）</strong><small>自动识别默认出口网卡；适合软路由 / 入口机，在画布显示实时速率与流量光点</small></span><input type="checkbox" name="reportTraffic" id="ag-report-tr"></label>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <span class="meta-line" style="font-size:.72rem">${esc(probeMgr.msg || '目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速')}</span>
             <button type="submit" class="btn btn-primary btn-xs">生成一键命令</button>
@@ -3952,13 +3966,15 @@
       const m = bpHost.value.trim().match(/^([^:\s]+):(\d{1,5})$/);
       if (m) { bpHost.value = m[1]; bpPort.value = m[2]; }
     };
+    const agRole = byId('ag-role-sel'), agTr = byId('ag-report-tr');
+    if (agRole && agTr) agRole.onchange = () => { if (agRole.value === 'user') agTr.checked = true; };
     const agForm = byId('backend-agent-form');
     if (agForm) agForm.onsubmit = ev => {
       ev.preventDefault();
       const fd = new FormData(agForm);
       const name = String(fd.get('name') || '').trim();
       if (!name) return;
-      createBackendAgent({name, flag: String(fd.get('flag') || 'CN'), role: String(fd.get('role') || 'entry')});
+      createBackendAgent({name, flag: String(fd.get('flag') || 'CN'), role: String(fd.get('role') || 'entry'), reportTraffic: Boolean(fd.get('reportTraffic'))});
     };
     const copyAgBtn = byId('copy-agent-cmd');
     if (copyAgBtn && probeMgr.newCmd) copyAgBtn.onclick = () => {
