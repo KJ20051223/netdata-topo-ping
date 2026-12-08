@@ -3225,7 +3225,7 @@
     byId('topo-hint').textContent = `路线聚焦：${route.nodeNames.join(' → ')} · ${rttTxt} (${route.hops.length} 跳)`;
   }
 
-  let lastRailCounts = {good:0, warn:0, bad:0, unknown:0};
+  let lastRailCounts = {good:0, warn:0, bad:0, unknown:0}, lastRailStructSig = '', lastIspSig = '';
   function renderRouteRailAndTelemetry(counts = lastRailCounts, fromPoll = false) {
     lastRailCounts = counts;
     const {nodes, edges} = getFilteredGraph();
@@ -3251,11 +3251,15 @@
     const userNodes = nodes.filter(n => n.role === 'user');
     if (railIspFilter !== 'ALL' && !userNodes.some(u => u.id === railIspFilter)) railIspFilter = 'ALL';
     if (ispBar) {
-      if (userNodes.length > 1) {
-        ispBar.hidden = false;
-        ispBar.innerHTML = `<button type="button" class="rail-isp-btn" data-rail-isp="ALL" aria-pressed="${railIspFilter === 'ALL'}">全部入口</button>` +
-          userNodes.map(u => `<button type="button" class="rail-isp-btn" data-rail-isp="${esc(u.id)}" aria-pressed="${railIspFilter === u.id}">${esc(u.name)}</button>`).join('');
-      } else { ispBar.hidden = true; ispBar.innerHTML = ''; }
+      const ispSig = userNodes.length > 1 ? railIspFilter + '|' + userNodes.map(u => `${u.id}:${u.name}`).join(',') : '';
+      if (ispSig !== lastIspSig) {
+        lastIspSig = ispSig;
+        if (userNodes.length > 1) {
+          ispBar.hidden = false;
+          ispBar.innerHTML = `<button type="button" class="rail-isp-btn" data-rail-isp="ALL" aria-pressed="${railIspFilter === 'ALL'}">全部入口</button>` +
+            userNodes.map(u => `<button type="button" class="rail-isp-btn" data-rail-isp="${esc(u.id)}" aria-pressed="${railIspFilter === u.id}">${esc(u.name)}</button>`).join('');
+        } else { ispBar.hidden = true; ispBar.innerHTML = ''; }
+      }
     }
     const shown = railIspFilter === 'ALL' ? cachedAllRoutes : cachedAllRoutes.filter(r => r.nodeIds[0] === railIspFilter);
     if (cntEl) cntEl.textContent = String(shown.length);
@@ -3270,7 +3274,29 @@
         hSub.innerHTML = `最快的是 <strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>。`;
       } else { hSub.textContent = '等待探测样本完成汇总…'; }
     }
-    if (!shown.length) { listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
+    if (!shown.length) { lastRailStructSig = ''; listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
+    const railStructSig = shown.map((r, idx) => `${r.key}|${r.key === selectedRouteKey ? 1 : 0}|${(idx === 0 && fastest && r.key === fastest.key && shown.length > 1) ? 1 : 0}|${r.nodeNames.join('>')}`).join(';');
+    if (railStructSig === lastRailStructSig) {
+      const items = listEl.querySelectorAll(':scope > .rail-item');
+      if (items.length === shown.length) {
+        shown.forEach((r, idx) => {
+          const el = items[idx];
+          const hopBrief = r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ');
+          const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
+          el.dataset.state = r.worstState;
+          const msEl = el.querySelector('.rail-ms'), subEl = el.querySelector('.rail-sub');
+          if (msEl) { msEl.dataset.state = r.worstState; msEl.textContent = totalStr; }
+          if (subEl) subEl.textContent = `${r.hops.length} 段 · ${hopBrief} ms`;
+        });
+        if (selectedRouteKey && !fromPoll) {
+          const sr = cachedAllRoutes.find(r => r.key === selectedRouteKey);
+          if (sr) highlightSingleRoute(sr);
+        }
+        return;
+      }
+    }
+    lastRailStructSig = railStructSig;
+    const prevScrollTop = listEl.scrollTop, prevWinY = window.scrollY;
     listEl.innerHTML = shown.map((r, idx) => {
       const lastNode = nodeMap.get(r.nodeIds.at(-1));
       const titleChain = r.nodeNames.join(' → ');
@@ -3288,6 +3314,8 @@
         ${isSel ? `<div class="rail-foot"><button type="button" class="btn btn-primary btn-xs" data-open-route-detail="${esc(r.key)}">线路详情 ›</button><button type="button" class="btn btn-ghost btn-xs" data-clear-rail-sel="1">取消锁定</button></div>` : ''}
       </div>`;
     }).join('');
+    if (prevScrollTop > 0) listEl.scrollTop = prevScrollTop;
+    if (prevWinY > 0 && window.scrollY !== prevWinY) window.scrollTo(0, prevWinY);
     if (selectedRouteKey && !fromPoll) {
       const sr = cachedAllRoutes.find(r => r.key === selectedRouteKey);
       if (sr) highlightSingleRoute(sr);
@@ -3303,12 +3331,14 @@
     config.settings.showList = !pl.hidden.includes('list');
     const host = byId('page-blocks');
     if (!host) return;
-    const blockMap = new Map([...host.querySelectorAll(':scope > .page-block')].map(el => [el.dataset.block, el]));
+    const curBlocks = [...host.querySelectorAll(':scope > .page-block')];
+    const blockMap = new Map(curBlocks.map(el => [el.dataset.block, el]));
+    const needReorder = curBlocks.map(el => el.dataset.block).join(',') !== pl.order.join(',');
     const visOrder = pl.order.filter(id => !pl.hidden.includes(id));
     for (const id of pl.order) {
       const el = blockMap.get(id);
       if (!el) continue;
-      host.appendChild(el);
+      if (needReorder) host.appendChild(el);
       const isHidden = pl.hidden.includes(id);
       el.dataset.blockHidden = isHidden ? 'true' : 'false';
       el.draggable = pageEditMode && !isHidden;
@@ -3420,7 +3450,7 @@
   }
 
   function renderAll(refit = false, fromPoll = false) {
-    if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; }
+    if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; lastRailStructSig = ''; }
     if (!fromPoll) applyPageLayout(false);
     renderFilterBar();
     renderTopology();
