@@ -1452,20 +1452,36 @@
     const pruned = pruneMissingConfig(discoveredKeys);
     autoNodes = [];
     autoEdges = [];
+    const ROLE_RANK = {user:0, entry:1, relay:2, exit:3};
+    const isReverseProbeDir = (agentRole, peerRole) => {
+      const pr = ROLE_RANK[peerRole] ?? 0, ar = ROLE_RANK[agentRole] ?? 1;
+      return peerRole === 'user' || pr < ar;
+    };
     let healed = false;
+    const nodeIdSet = new Set(config.nodes.map(n => n.id));
     for (const e of config.edges) {
       if (!e.probeKey) continue;
       const sm = serverMeta.probes.get(e.probeKey);
       if (!sm || !sm.agent) continue;
-      const isUser = (sm.role || 'user') === 'user';
-      if ((isUser ? e.to : e.from) !== sm.agent) {
-        if (!config.nodes.some(n => n.id === sm.agent)) {
-          const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === sm.agent);
-          const agMeta = serverMeta.agents.find(a => a.id === sm.agent);
-          config.nodes.push(defAg ? {...defAg} : {id:sm.agent, name:agMeta?.name || sm.agent, flag:'CN', role:'entry', subtitle:'入口'});
-        }
-        if (isUser) e.to = sm.agent; else e.from = sm.agent;
-        healed = true;
+      // Respect user-edited endpoints whenever both nodes exist and form a valid non-self edge.
+      if (nodeIdSet.has(e.from) && nodeIdSet.has(e.to) && e.from !== e.to) continue;
+      const agNode = config.nodes.find(n => n.id === sm.agent);
+      const agMeta = serverMeta.agents.find(a => a.id === sm.agent);
+      const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === sm.agent);
+      const agRole = agNode?.role || agMeta?.role || defAg?.role || 'entry';
+      if (!nodeIdSet.has(sm.agent)) {
+        config.nodes.push(defAg ? {...defAg} : {id:sm.agent, name:agMeta?.name || sm.agent, flag:agMeta?.flag || 'CN', role:agRole, subtitle:ROLE_LABELS[agRole] || '入口'});
+        nodeIdSet.add(sm.agent);
+      }
+      const rev = isReverseProbeDir(agRole, sm.role || 'user');
+      if (!nodeIdSet.has(e.from) && !nodeIdSet.has(e.to)) continue;
+      if (e.from === e.to) {
+        const peer = config.nodes.find(n => n.id !== sm.agent && n.name.toLowerCase() === String(sm.name || '').toLowerCase());
+        if (peer) { e.from = rev ? peer.id : sm.agent; e.to = rev ? sm.agent : peer.id; healed = true; }
+      } else if (!nodeIdSet.has(e.from) && e.to !== sm.agent) {
+        e.from = sm.agent; healed = true;
+      } else if (!nodeIdSet.has(e.to) && e.from !== sm.agent) {
+        e.to = sm.agent; healed = true;
       }
     }
     if (lastMetaFetch > 0) {
@@ -1504,10 +1520,12 @@
       if (sm) {
         const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === sm.agent);
         const ag = serverMeta.agents.find(a => a.id === sm.agent) || defAg || inferEntryFromHost(sm.agent) || {id:sm.agent, name:sm.agent};
-        const agentId = ensureAutoNode(sm.agent, ag.name || sm.agent, defAg?.flag || 'CN', 'entry', defAg?.subtitle || '入口');
+        const agRole = ag.role || defAg?.role || 'entry';
+        const agentId = ensureAutoNode(sm.agent, ag.name || sm.agent, ag.flag || defAg?.flag || 'CN', agRole, defAg?.subtitle || ROLE_LABELS[agRole] || '入口');
         const peerId = ensureAutoNode('auto-meta-' + key, sm.name, sm.flag || 'CN', sm.role || 'user', `${ROLE_LABELS[sm.role] || '用户'} · ${sm.ipMask || ''}`);
-        const isUser = (sm.role || 'user') === 'user';
-        autoEdges.push({id:'auto-edge-' + key, from:isUser ? peerId : agentId, to:isUser ? agentId : peerId, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
+        const agentNodeRole = findNode(n => n.id === agentId)?.role || agRole;
+        const rev = isReverseProbeDir(agentNodeRole, sm.role || 'user');
+        autoEdges.push({id:'auto-edge-' + key, from:rev ? peerId : agentId, to:rev ? agentId : peerId, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
         continue;
       }
       const parts = key.split('-').filter(Boolean);
@@ -3600,7 +3618,8 @@
         const autoAg = autoNodes.find(n => n.id === agentId);
         const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === agentId);
         const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
-        const base = autoAg ? {...autoAg} : defAg ? {...defAg} : {id:agentId, name:agMeta?.name || agentId, flag:'CN', role:'entry', subtitle:'入口'};
+        const agRole = agMeta?.role || defAg?.role || 'entry';
+        const base = autoAg ? {...autoAg} : defAg ? {...defAg} : {id:agentId, name:agMeta?.name || agentId, flag:agMeta?.flag || 'CN', role:agRole, subtitle:ROLE_LABELS[agRole] || '入口'};
         delete base.auto;
         config.nodes.push(base);
       }
@@ -3613,7 +3632,10 @@
         if (uiMeta.role === 'user') config.nodes.unshift(peerNode);
         else config.nodes.push(peerNode);
       }
-      const isUser = uiMeta.role === 'user' && !uiMeta.targetNodeId;
+      const rRank = {user:0, entry:1, relay:2, exit:3};
+      const agNodeRole = config.nodes.find(n => n.id === agentId)?.role || 'entry';
+      const peerRole = peerNode.role || uiMeta.role || 'user';
+      const isUser = !uiMeta.targetNodeId && (peerRole === 'user' || (rRank[peerRole] ?? 0) < (rRank[agNodeRole] ?? 1));
       probeMgr.draft = null;
       if (!config.edges.some(e => e.probeKey === p.key)) {
         config.edges = config.edges.filter(e => !( !e.probeKey && e.from === (isUser ? peerNode.id : agentId) && e.to === (isUser ? agentId : peerNode.id) ));
@@ -3892,7 +3914,7 @@
           </div>
           <div class="ed-inline-map">
             <select data-quick-edge="${esc(e.id)}" data-field="from" aria-label="起点节点">${nodeOpts(e.from)}</select>
-            <span style="color:var(--dim);font-size:.8rem">→</span>
+            <button type="button" class="btn btn-xs btn-ghost" data-swap-edge="${esc(e.id)}" title="反转起点与终点方向" style="padding:2px 6px;min-width:26px">⇄</button>
             <select data-quick-edge="${esc(e.id)}" data-field="to" aria-label="终点节点">${nodeOpts(e.to)}</select>
           </div>
         </div>`;
@@ -4028,8 +4050,17 @@
       promoteAutoEdge(id); promoteAutoNode(val);
       const edge = config.edges.find(e => e.id === id);
       if (!edge) return;
-      if ((field === 'from' && val === edge.to) || (field === 'to' && val === edge.from)) return renderEditor();
-      edge[field] = val;
+      if (field === 'from' && val === edge.to) { edge.to = edge.from; edge.from = val; }
+      else if (field === 'to' && val === edge.from) { edge.from = edge.to; edge.to = val; }
+      else edge[field] = val;
+      saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
+    });
+    host.querySelectorAll('[data-swap-edge]').forEach(btn => btn.onclick = () => {
+      const id = btn.dataset.swapEdge;
+      promoteAutoEdge(id);
+      const edge = config.edges.find(e => e.id === id);
+      if (!edge || !edge.from || !edge.to || edge.from === edge.to) return;
+      const tmp = edge.from; edge.from = edge.to; edge.to = tmp;
       saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
     });
     const nodeForm = byId('node-form');
