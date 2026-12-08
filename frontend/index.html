@@ -333,6 +333,7 @@
   .mini-metrics { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; border-top: 1px solid rgba(100, 130, 168, 0.14); padding-top: 9px; }
   .mini-metrics dt { font-size: .7rem; color: var(--dim); }
   .mini-metrics dd { font: 600 .9rem/1.3 var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .mini-metrics dd[data-muted="1"] { color: var(--dim); font-weight: 500; }
   .mini-rtt { color: var(--tone, var(--good-soft)); font-size: 1.05rem !important; }
   .badge {
     display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; flex: none; white-space: nowrap;
@@ -2813,11 +2814,12 @@
         const badge = card.querySelector('.badge');
         if (badge) { badge.dataset.state = st.state; badge.lastChild.textContent = STATE_LABELS[st.state] || '未知'; }
         const rttEl = card.querySelector('.mini-rtt');
-        const staticTxt = Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
+        const hasStaticMs = !e.probeKey && Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0;
+        const staticTxt = hasStaticMs ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
         if (rttEl) { rttEl.dataset.state = st.rttState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt); }
         const failEl = card.querySelector('[data-mini-fail]'), lossEl = card.querySelector('[data-mini-loss]');
-        if (failEl) failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
-        if (lossEl) lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+        if (failEl) { failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : (hasStaticMs ? '0.00%' : '—'); failEl.dataset.muted = hasStaticMs ? '1' : '0'; }
+        if (lossEl) { lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : (hasStaticMs ? '0.00%' : '—'); lossEl.dataset.muted = hasStaticMs ? '1' : '0'; }
       }
     } else {
       lastMiniStructSig = miniSig;
@@ -2828,10 +2830,12 @@
         if (!from || !to) continue;
         const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
         const pairId = e.from + '->' + e.to;
-        const staticTxt = Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
+        const hasStaticMs = !e.probeKey && Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0;
+        const staticTxt = hasStaticMs ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
         const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt);
-        const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
-        const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
+        const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : (hasStaticMs ? '0.00%' : '—');
+        const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : (hasStaticMs ? '0.00%' : '—');
+        const mutedAttr = hasStaticMs ? ' data-muted="1"' : '';
         const sortBtns = canSort
           ? `<span class="mini-sort"><span class="mini-drag-grip" title="按住拖拽排序">⋮⋮</span><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="-1" aria-label="前移"${idx === 0 ? ' disabled' : ''}>‹</button><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="1" aria-label="后移"${idx >= edges.length - 1 ? ' disabled' : ''}>›</button></span>`
           : '';
@@ -2842,8 +2846,8 @@
           </div>
           <dl class="mini-metrics">
             <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
-            <div><dt>TCP 失败率</dt><dd data-mini-fail>${failStr}</dd></div>
-            <div><dt>ICMP 丢包率</dt><dd data-mini-loss>${lossStr}</dd></div>
+            <div><dt>TCP 失败率</dt><dd data-mini-fail${mutedAttr}>${failStr}</dd></div>
+            <div><dt>ICMP 丢包率</dt><dd data-mini-loss${mutedAttr}>${lossStr}</dd></div>
           </dl>
         </div>`;
       }
@@ -3017,20 +3021,16 @@
     if (hClock) hClock.textContent = clock.format(Date.now());
     if (hSub) {
       if (fastest && fastest.total !== null) {
-        const fFirst = nodeMap.get(fastest.nodeIds[0]);
-        const fChain = (fFirst?.role === 'user' && fastest.nodeNames.length > 2 ? fastest.nodeNames.slice(1) : fastest.nodeNames).join(' → ');
+        const fChain = fastest.nodeNames.join(' → ');
         hSub.innerHTML = `最快的是 <strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>。`;
       } else { hSub.textContent = '等待探测样本完成汇总…'; }
     }
     if (!shown.length) { listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
     listEl.innerHTML = shown.map((r, idx) => {
-      const firstNode = nodeMap.get(r.nodeIds[0]), lastNode = nodeMap.get(r.nodeIds.at(-1));
-      const hasUserLead = firstNode?.role === 'user' && r.nodeNames.length > 2;
-      const titleChain = (hasUserLead ? r.nodeNames.slice(1) : r.nodeNames).join(' → ');
+      const lastNode = nodeMap.get(r.nodeIds.at(-1));
+      const titleChain = r.nodeNames.join(' → ');
       const hopBrief = r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ');
-      const subParts = [`${r.hops.length} 段`];
-      if (hasUserLead) subParts.push(firstNode.name);
-      subParts.push(hopBrief + ' ms');
+      const subParts = [`${r.hops.length} 段`, hopBrief + ' ms'];
       const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
       const isSel = r.key === selectedRouteKey;
       const fastestTag = (idx === 0 && fastest && r.key === fastest.key && shown.length > 1) ? '<span class="rail-fastest">最快</span>' : '';
@@ -4079,10 +4079,10 @@
         </div>`).join('');
 
       host.innerHTML = mgrCard + formHtml +
+        `<div class="ed-sec-title"><span>纯展示 / 参考延迟连线 (${staticEdges.length})</span><button type="button" class="btn btn-xs" id="ed-add-static">+ 添加展示连线</button></div>` +
+        `<div class="ed-list">${staticListHtml || '<div class="meta-line">如需表达「过境/用户 → 入口」或「IX → 落地」的静态/参考延迟连线可在此添加</div>'}</div>` +
         `<div class="ed-sec-title"><span>后端真实探测归属 (${probeEdges.length})</span><span style="font-weight:400;color:var(--dim)">切换下拉即时改线</span></div>` +
-        `<div class="ed-list">${probeListHtml || '<div class="meta-line">暂无后端探测</div>'}</div>` +
-        `<div class="ed-sec-title"><span>纯展示多跳连线 (${staticEdges.length})</span><button type="button" class="btn btn-xs" id="ed-add-static">+ 添加展示连线</button></div>` +
-        `<div class="ed-list">${staticListHtml || '<div class="meta-line">如需表达「IX → 落地」等无探测下游关系可在此添加</div>'}</div>`;
+        `<div class="ed-list">${probeListHtml || '<div class="meta-line">暂无后端探测</div>'}</div>`;
       bindEditorEvents();
       return;
     }
