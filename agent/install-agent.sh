@@ -70,8 +70,8 @@ PARENT_URL="${PARENT_URL}"
 AGENT_ID="${AGENT_ID}"
 AGENT_TOKEN="${AGENT_TOKEN}"
 TRAFFIC_IFACE="${TRAFFIC_IFACE}"
-PUSH_SEC="2"
-POLL_TICKS="8"
+PUSH_SEC="5"
+POLL_TICKS="12"
 EOF
   )
   chmod 600 "/etc/${SVC}.conf"
@@ -84,6 +84,7 @@ USE_PROCD=1
 start_service() {
   procd_open_instance
   procd_set_param command /usr/bin/${SVC}.sh /etc/${SVC}.conf
+  procd_set_param nice 10
   procd_set_param respawn 3600 5 0
   procd_set_param stdout 0
   procd_set_param stderr 1

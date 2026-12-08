@@ -12,8 +12,8 @@ CONF="${1:-/etc/netdata-topo-agent.conf}"
   echo "[topo-agent] PARENT_URL, AGENT_ID, AGENT_TOKEN required" >&2; exit 2;
 }
 PARENT_URL="${PARENT_URL%/}"
-PUSH_SEC="${PUSH_SEC:-2}"
-POLL_TICKS="${POLL_TICKS:-8}"
+PUSH_SEC="${PUSH_SEC:-5}"
+POLL_TICKS="${POLL_TICKS:-12}"
 TMP_DIR="/tmp/netdata-topo-agent"
 mkdir -p "$TMP_DIR"
 
@@ -29,7 +29,9 @@ read_iface() {
 }
 
 read_uptime() {
-  awk '{print $1}' /proc/uptime 2>/dev/null
+  local up _
+  read -r up _ < /proc/uptime 2>/dev/null || up=0
+  printf '%s' "$up"
 }
 
 probe_one() {
@@ -138,7 +140,7 @@ while true; do
 
   if [ -n "$RES_JSON" ] || [ -n "$TR_JSON" ]; then
     PAYLOAD="{\"ts\":$(date +%s),\"results\":[${RES_JSON}]${TR_JSON}}"
-    curl -sS --max-time 5 -o /dev/null -X POST \
+    curl -sS --http1.1 --connect-timeout 3 --max-time 5 -o /dev/null -X POST \
       -H "Authorization: Bearer ${AGENT_TOKEN}" -H "X-Agent-Id: ${AGENT_ID}" \
       -H "Content-Type: application/json" -d "$PAYLOAD" \
       "${PARENT_URL}/api/agent/ingest" >/dev/null 2>&1 || true
