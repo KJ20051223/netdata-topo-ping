@@ -257,7 +257,7 @@
   .node-g[data-state="bad"] .node-box { stroke: rgba(251, 113, 133, 0.56); }
   .edge-g { cursor: pointer; }
   .edge-hit { fill: none; stroke: transparent; stroke-width: 18; }
-  .edge-casing { fill: none; stroke: #070b12; stroke-width: 6; stroke-linecap: round; pointer-events: none; }
+  .edge-casing { fill: none; stroke: #070b12; stroke-width: 6; stroke-linecap: butt; pointer-events: none; }
   .edge-path {
     fill: none; stroke: #4d6382; stroke-width: 1.75;
     stroke-linecap: round; stroke-linejoin: round;
@@ -2700,17 +2700,17 @@
       <filter id="nodeGlowHover" x="-22%" y="-28%" width="144%" height="175%">
         <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="${pal.glowHiCol}" flood-opacity="${pal.glowHiOp}"/>
       </filter>
-      <marker id="arr-def" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrDef}"/>
+      <marker id="arr-def" viewBox="0 0 10 10" refX="2.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${pal.arrDef}"/>
       </marker>
-      <marker id="arr-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrWarn}"/>
+      <marker id="arr-warn" viewBox="0 0 10 10" refX="2.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${pal.arrWarn}"/>
       </marker>
-      <marker id="arr-bad" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrBad}"/>
+      <marker id="arr-bad" viewBox="0 0 10 10" refX="2.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${pal.arrBad}"/>
       </marker>
-      <marker id="arr-entry" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${pal.arrEntry}"/>
+      <marker id="arr-entry" viewBox="0 0 10 10" refX="2.5" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${pal.arrEntry}"/>
       </marker>
     </defs>`;
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
@@ -2839,13 +2839,13 @@
       if (layout.vertical) {
         const x1 = portOffset(outGroups.get(g.from), g, p1.x + nw / 2, nw * 0.62);
         const x2 = portOffset(inGroups.get(g.to), g, p2.x + nw / 2, nw * 0.62);
-        const y1 = p1.y + nh, y2 = p2.y - 4;
+        const y1 = p1.y + nh, y2 = p2.y - 8;
         const geom = buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style);
         return {g, geom, m: edgeGroupMetrics(g)};
       }
       const y1 = portOffset(outGroups.get(g.from), g, p1.y + NODE_H / 2, 34);
       const y2 = portOffset(inGroups.get(g.to), g, p2.y + NODE_H / 2, 34);
-      const x1 = p1.x + NODE_W, x2 = p2.x - 4;
+      const x1 = p1.x + NODE_W, x2 = p2.x - 8;
       let bypassY = null;
       if (x2 - x1 > NODE_W + 40) {
         const midNodes = nodes.map(n => layout.pos.get(n.id)).filter(p => p && p !== p1 && p !== p2 && p.x + NODE_W > x1 + 12 && p.x < x2 - 12);
@@ -2879,10 +2879,10 @@
       if (node.role === 'entry' && !entriesWithUsers.has(node.id)) {
         if (layout.vertical) {
           const cx = p.x + nw / 2;
-          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 26}" r="4" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 21} V ${p.y - 5}" marker-end="url(#arr-entry)"/></g>`;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${cx}" cy="${p.y - 28}" r="4" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${cx} ${p.y - 23} V ${p.y - 8}" marker-end="url(#arr-entry)"/></g>`;
         } else {
           const cy = p.y + NODE_H / 2;
-          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 5}" marker-end="url(#arr-entry)"/></g>`;
+          entryMarkup += `<g class="entry-marker" data-entry-node="${esc(node.id)}"><circle cx="${p.x - 56}" cy="${cy}" r="5" fill="none" stroke="${pal.arrEntry}" stroke-width="1.5" opacity="0.85"/><path class="entry-line" d="M ${p.x - 49} ${cy} H ${p.x - 8}" marker-end="url(#arr-entry)"/></g>`;
         }
       }
       const st = nodeAggregateState(node.id, edges);
