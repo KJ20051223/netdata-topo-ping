@@ -1809,9 +1809,9 @@
     const out = new Map();
     for (const [id, info] of pairs) {
       const series = rows.map(r => {
-        const inV = info.inCol >= 0 ? (readCell(r[info.inCol]) ?? 0) : 0;
-        const outV = info.outCol >= 0 ? (readCell(r[info.outCol]) ?? 0) : 0;
-        return {time: r[0] * 1000, inV, outV};
+        const rawIn = info.inCol >= 0 ? readCell(r[info.inCol]) : null;
+        const rawOut = info.outCol >= 0 ? readCell(r[info.outCol]) : null;
+        return {time: r[0] * 1000, inV: rawIn ?? 0, outV: rawOut ?? 0, valid: rawIn !== null || rawOut !== null};
       });
       out.set(id, {...info, series});
     }
@@ -1870,7 +1870,13 @@
       trafficState.live.clear();
       trafficState.byHost.clear();
       for (const [id, item] of parsed) {
-        const last = item.series.at(-1) || {inV:0, outV:0};
+        const latestTs = item.series.at(-1)?.time || 0;
+        let last = item.series.at(-1) || {inV:0, outV:0};
+        if (!last.valid) {
+          for (let i = item.series.length - 1; i >= 0; i--) {
+            if (item.series[i].valid && latestTs - item.series[i].time <= 20000) { last = item.series[i]; break; }
+          }
+        }
         const rec = {id, tunnel:item.tunnel, host:item.host, inKbps:last.inV, outKbps:last.outV, totalKbps:last.inV + last.outV};
         trafficState.live.set(id, rec);
         if (!trafficState.byHost.has(item.host)) trafficState.byHost.set(item.host, {host:item.host, inKbps:0, outKbps:0, totalKbps:0, items:[]});

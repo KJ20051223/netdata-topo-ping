@@ -11,6 +11,7 @@ _CANDIDATE_METRICS = (
 )
 METRICS_FILE = _CANDIDATE_METRICS[0]
 OBSOLETE_SEC = 60.0
+TRAFFIC_HOLD_SEC = 25.0
 SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
 
 running = True
@@ -91,7 +92,7 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None, tra
         if emitted.get(cid) != d_tr:
             emitted[cid] = d_tr
             out += [d_tr, "DIMENSION in '' absolute 1 1000", "DIMENSION out '' absolute 1 1000"]
-        if ts > float(last_ts.get((aid, "traffic")) or 0.0):
+        if now - ts <= TRAFFIC_HOLD_SEC:
             in_m = int(round(max(0.0, float(trec.get("inKbps") or 0.0)) * 1000))
             out_m = int(round(max(0.0, float(trec.get("outKbps") or 0.0)) * 1000))
             out += [f"BEGIN {cid}", f"SET in = {in_m}", f"SET out = {out_m}", "END"]
@@ -108,7 +109,7 @@ def emit_tick(probes: dict, emitted: dict, now: float, last_ts: dict = None, tra
         if emitted.get(cid) != d_tr:
             emitted[cid] = d_tr
             out += [d_tr, "DIMENSION in '' absolute 1 1000", "DIMENSION out '' absolute 1 1000"]
-        if ts > float(last_ts.get((lk, "link_traffic")) or 0.0):
+        if now - ts <= TRAFFIC_HOLD_SEC:
             in_m = int(round(max(0.0, float(lrec.get("inKbps") or 0.0)) * 1000))
             out_m = int(round(max(0.0, float(lrec.get("outKbps") or 0.0)) * 1000))
             out += [f"BEGIN {cid}", f"SET in = {in_m}", f"SET out = {out_m}", "END"]

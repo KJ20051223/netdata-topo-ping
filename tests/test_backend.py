@@ -227,8 +227,26 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
             self.assertTrue(any("SET in = 1234500" in l for l in captured))
             self.assertTrue(any("CHART tunnel.link_sr-gz " in l for l in captured))
             self.assertTrue(any("SET out = 222200" in l for l in captured))
+            # Traffic rate holds continuously within TRAFFIC_HOLD_SEC (prevents Netdata None gaps when PUSH_SEC > UPDATE_EVERY)
             captured.clear()
-            mod.emit_tick({}, emitted, now + 3.0, last_ts, {}, {})
+            mod.emit_tick(
+                sample, emitted, now + 8.5, last_ts,
+                {"softrouter": {"inKbps": 1234.5, "outKbps": 456.7, "ts": now + 2.5}},
+                {"sr-gz": {"inKbps": 88.8, "outKbps": 222.2, "ts": now + 2.5}},
+            )
+            self.assertTrue(any("BEGIN tunnel.agent_softrouter" in l for l in captured))
+            self.assertTrue(any("BEGIN tunnel.link_sr-gz" in l for l in captured))
+            # Once past TRAFFIC_HOLD_SEC, stale traffic stops emitting (never fake-alive)
+            captured.clear()
+            mod.emit_tick(
+                sample, emitted, now + 35.0, last_ts,
+                {"softrouter": {"inKbps": 1234.5, "outKbps": 456.7, "ts": now + 2.5}},
+                {"sr-gz": {"inKbps": 88.8, "outKbps": 222.2, "ts": now + 2.5}},
+            )
+            self.assertFalse(any("BEGIN tunnel.agent_softrouter" in l for l in captured))
+            self.assertFalse(any("BEGIN tunnel.link_sr-gz" in l for l in captured))
+            captured.clear()
+            mod.emit_tick({}, emitted, now + 36.0, last_ts, {}, {})
             self.assertTrue(any(l.endswith(" 'obsolete'") for l in captured))
         finally:
             mod.write_lines = orig_w
