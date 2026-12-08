@@ -33,6 +33,10 @@ assert.match(html, /nodeIdSet\.has\(e\.from\)\s*&&\s*nodeIdSet\.has\(e\.to\)\s*&
 assert.match(html, /data-swap-edge/, 'edge quick editor must support one-click direction swap');
 assert.match(html, /data-allow-private-ips/, 'frontend must expose allowPrivateIps admin toggle');
 assert.match(html, /\/api\/probes\/settings/, 'frontend must persist settings via /api/probes/settings');
+assert.match(html, /data-edit-agent/, 'agents tab must allow editing machines including parent');
+assert.match(html, /data-edit-probe/, 'userping tab must allow editing existing probes');
+assert.match(html, /data-move-mini/, 'mini-grid must support touch-friendly manual sorting');
+assert.match(html, /function reorderEdgeOrder/, 'mini-grid and editor must share edge reorder logic');
 console.log('[OK] frontend audit fix assertions passed');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host

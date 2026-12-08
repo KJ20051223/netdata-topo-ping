@@ -307,13 +307,27 @@
   .list-head h2 { font-size: .95rem; font-weight: 640; color: var(--fg); }
   .list-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
   .mini-card {
-    display: flex; flex-direction: column; gap: 10px; text-align: left; width: 100%;
+    display: flex; flex-direction: column; gap: 10px; text-align: left; width: 100%; cursor: pointer;
     padding: 12px 14px; border-radius: var(--radius-md);
     background: rgba(13, 21, 34, 0.86); border: 1px solid var(--line);
-    transition: border-color .18s, transform .14s, background .18s;
+    transition: border-color .18s, transform .14s, background .18s, opacity .15s;
   }
   .mini-card:hover { border-color: var(--line-strong); background: rgba(18, 29, 46, 0.94); transform: translateY(-1px); }
+  .mini-card.dragging { opacity: .45; transform: scale(.98); }
+  .mini-card.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 180, 248, 0.28); }
   .mini-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .mini-card-right { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+  .mini-sort { display: inline-flex; align-items: center; gap: 3px; }
+  .mini-drag-grip { font-size: .82rem; color: var(--dim); cursor: grab; padding: 0 2px; user-select: none; letter-spacing: -1px; }
+  .mini-sort-btn {
+    min-width: 24px; min-height: 24px; padding: 0 5px; border-radius: 6px;
+    border: 1px solid var(--line); background: rgba(9, 15, 25, 0.72); color: var(--muted);
+    font-size: .78rem; line-height: 1; display: inline-grid; place-items: center;
+  }
+  .mini-sort-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--fg); }
+  .mini-sort-btn:disabled { opacity: .32; cursor: default; }
+  [data-theme="light"] .mini-sort-btn { background: rgba(241, 246, 250, 0.9); }
+  @media (pointer: coarse) { .mini-drag-grip { display: none; } .mini-sort-btn { min-width: 30px; min-height: 30px; font-size: .88rem; } }
   .mini-route { font-size: .88rem; font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; flex: 1; }
   .mini-route .arr { color: var(--dim); font-weight: 400; }
   .mini-metrics { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; border-top: 1px solid rgba(100, 130, 168, 0.14); padding-top: 9px; }
@@ -395,10 +409,17 @@
   }
   .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(7, 11, 18, 0.85); border: 1px solid var(--line); }
   .tabs button {
-    flex: 1; border: 0; background: transparent; color: var(--muted);
+    flex: 1 0 auto; white-space: nowrap; border: 0; background: transparent; color: var(--muted);
     padding: 7px 10px; border-radius: 7px; font-size: .8rem; font-weight: 500;
   }
   .tabs button[aria-selected="true"] { background: rgba(91, 180, 248, 0.2); color: #dcefff; }
+  @media (max-width: 680px) {
+    .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .ed-row { grid-template-columns: 1fr; }
+    .ed-inline-map { grid-template-columns: 1fr auto 1fr; gap: 4px; }
+    .list-head { flex-wrap: wrap; gap: 6px; }
+  }
   .ed-list { display: flex; flex-direction: column; gap: 8px; }
   .ed-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -950,7 +971,10 @@
   </div>
   <section class="list-section" id="list-section">
     <div class="list-head">
-      <h2>活跃探测明细</h2>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <h2>活跃探测明细</h2>
+        <span class="meta-line" id="list-sort-hint" style="font-size:.73rem" hidden>拖拽卡片或点 ‹ › 调整顺序</span>
+      </div>
       <span class="meta-line" id="share-status" role="status"></span>
     </div>
     <div class="list-grid" id="mini-grid"></div>
@@ -1325,7 +1349,7 @@
     adminUnlocked = false; probeMgr.token = ''; probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
     try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
     if (canvasEditMode) setCanvasEditMode(false);
-    closeDrawers(); syncAdminUi();
+    closeDrawers(); syncAdminUi(); renderMiniGrid();
   }
   async function verifyAdminToken(tokenInput, silent = false) {
     const tok = String(tokenInput || '').replace(/^[\s`"'：:]+|[\s`"'：:]+$/g, '');
@@ -1352,7 +1376,7 @@
       probeMgr.settings = {allowPrivateIps: Boolean(data.settings?.allowPrivateIps)};
       probeMgr.msg = `已连接探针管理（${probeMgr.agents.length} 台入口机 · ${probeMgr.probes.length} 条探测）`;
       try { sessionStorage.setItem(TOKEN_KEY, tok); } catch {}
-      const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi();
+      const act = pendingAdminAction; closeAdminAuthModal(); syncAdminUi(); renderMiniGrid();
       if (typeof act === 'function') act();
       return true;
     } catch (err) {
@@ -2765,7 +2789,10 @@
       const s = getProbeStatus(e.probeKey).state;
       if (counts[s] !== undefined) counts[s]++;
     }
-    const miniSig = edges.map(e => {
+    const canSort = isAdminUnlocked() && edges.length > 1;
+    const sortHint = byId('list-sort-hint');
+    if (sortHint) sortHint.hidden = !canSort;
+    const miniSig = (canSort ? '1:' : '0:') + edges.map(e => {
       const f = nodeMap.get(e.from), t = nodeMap.get(e.to);
       return `${e.id}|${f?.name || ''}|${f?.flag || ''}|${t?.name || ''}|${t?.flag || ''}|${e.probeKey || ''}`;
     }).join(';');
@@ -2785,7 +2812,8 @@
     } else {
       lastMiniStructSig = miniSig;
       let html = '';
-      for (const e of edges) {
+      for (let idx = 0; idx < edges.length; idx++) {
+        const e = edges[idx];
         const from = nodeMap.get(e.from), to = nodeMap.get(e.to);
         if (!from || !to) continue;
         const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
@@ -2793,17 +2821,20 @@
         const rttStr = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
         const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : '—';
         const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : '—';
-        html += `<button type="button" class="mini-card" data-edge-uid="${esc(e.id)}" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
+        const sortBtns = canSort
+          ? `<span class="mini-sort"><span class="mini-drag-grip" title="按住拖拽排序">⋮⋮</span><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="-1" aria-label="前移"${idx === 0 ? ' disabled' : ''}>‹</button><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="1" aria-label="后移"${idx >= edges.length - 1 ? ' disabled' : ''}>›</button></span>`
+          : '';
+        html += `<div role="button" tabindex="0" class="mini-card"${canSort ? ' draggable="true"' : ''} data-edge-uid="${esc(e.id)}" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
           <div class="mini-card-top">
             <span class="mini-route">${flagSvgHtml(from.flag, 15, 10)} ${esc(from.name)} <span class="arr">→</span> ${flagSvgHtml(to.flag, 15, 10)} ${esc(to.name)}</span>
-            <span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span>
+            <span class="mini-card-right">${sortBtns}<span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span></span>
           </div>
           <dl class="mini-metrics">
             <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
             <div><dt>TCP 失败率</dt><dd data-mini-fail>${failStr}</dd></div>
             <div><dt>ICMP 丢包率</dt><dd data-mini-loss>${lossStr}</dd></div>
           </dl>
-        </button>`;
+        </div>`;
       }
       grid.innerHTML = html || '<div class="notice">当前没有活跃探测链路，点击右上角「探针与配置」可新增节点与连线。</div>';
     }
@@ -3510,8 +3541,39 @@
   function bindTrafficChartEvents() { bindChartScrub(byId('traffic-plot'), byId('traffic-canvas'), trafficChartState, drawTrafficChart); }
   const probeMgr = {
     token: (() => { try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } })(),
-    status: 'idle', msg: '', agents: [], probes: [], settings: {allowPrivateIps: false}, confirmDel: null, newCmd: null, draft: null
+    status: 'idle', msg: '', agents: [], probes: [], settings: {allowPrivateIps: false},
+    confirmDel: null, newCmd: null, draft: null, editAgent: null, editProbe: null
   };
+
+  async function updateBackendAgent(aid, payload, silent = false) {
+    if (!silent) { probeMgr.msg = '正在保存机器信息…'; renderEditor(); }
+    try {
+      const res = await fetch('/api/probes/agents/' + encodeURIComponent(aid), {
+        method: 'POST',
+        headers: {'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+      const ag = data.agent;
+      probeMgr.agents = probeMgr.agents.map(a => a.id === aid ? {...a, ...ag} : a);
+      serverMeta.agents = serverMeta.agents.map(a => a.id === aid ? {...a, ...ag} : a);
+      const node = config.nodes.find(n => n.id === aid);
+      if (node && !silent) {
+        node.name = ag.name;
+        if (ag.flag) node.flag = ag.flag;
+        if (ag.role) node.role = ag.role;
+        saveConfig();
+      }
+      if (!silent) {
+        probeMgr.editAgent = null;
+        probeMgr.msg = `已更新机器「${ag.name}」(${aid})，已同步画布节点。`;
+        renderAll(true); renderEditor();
+      }
+    } catch (err) {
+      if (!silent) { probeMgr.msg = '修改机器失败：' + (err.message || err); renderEditor(); }
+    }
+  }
 
   async function updateBackendSettings(patch) {
     if (standalone || !isAdminUnlocked()) return;
@@ -3640,16 +3702,22 @@
       if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
       const p = data.probe || payload;
       const agentId = p.agent;
-      if (!config.nodes.some(n => n.id === agentId)) {
+      const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
+      const existingEdge = config.edges.find(e => e.probeKey === p.key);
+      let agentNode = config.nodes.find(n => n.id === agentId)
+        || (agMeta?.name ? config.nodes.find(n => n.name.toLowerCase() === agMeta.name.toLowerCase()) : null);
+      if (!agentNode && !existingEdge) {
         const autoAg = autoNodes.find(n => n.id === agentId);
         const defAg = DEFAULT_CONFIG.nodes.find(n => n.id === agentId);
-        const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
         const agRole = agMeta?.role || defAg?.role || 'entry';
         const base = autoAg ? {...autoAg} : defAg ? {...defAg} : {id:agentId, name:agMeta?.name || agentId, flag:agMeta?.flag || 'CN', role:agRole, subtitle:ROLE_LABELS[agRole] || '入口'};
         delete base.auto;
         config.nodes.push(base);
+        agentNode = base;
       }
+      const resolvedAgentId = agentNode ? agentNode.id : agentId;
       let peerNode = (uiMeta.targetNodeId && config.nodes.find(n => n.id === uiMeta.targetNodeId))
+        || (existingEdge ? config.nodes.find(n => n.id === (existingEdge.from === resolvedAgentId ? existingEdge.to : existingEdge.from)) : null)
         || config.nodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
       if (!peerNode) {
         const autoPeer = autoNodes.find(n => n.name.toLowerCase() === uiMeta.name.toLowerCase() && n.role === uiMeta.role);
@@ -3657,20 +3725,24 @@
         delete peerNode.auto;
         if (uiMeta.role === 'user') config.nodes.unshift(peerNode);
         else config.nodes.push(peerNode);
+      } else if (uiMeta.isEdit && peerNode.id !== resolvedAgentId) {
+        peerNode.name = uiMeta.name; peerNode.flag = uiMeta.flag; peerNode.role = uiMeta.role;
       }
       const rRank = {user:0, entry:1, relay:2, exit:3};
-      const agNodeRole = config.nodes.find(n => n.id === agentId)?.role || 'entry';
+      const agNodeRole = agentNode?.role || agMeta?.role || 'entry';
       const peerRole = peerNode.role || uiMeta.role || 'user';
       const isUser = !uiMeta.targetNodeId && (peerRole === 'user' || (rRank[peerRole] ?? 0) < (rRank[agNodeRole] ?? 1));
-      probeMgr.draft = null;
-      if (!config.edges.some(e => e.probeKey === p.key)) {
-        config.edges = config.edges.filter(e => !( !e.probeKey && e.from === (isUser ? peerNode.id : agentId) && e.to === (isUser ? agentId : peerNode.id) ));
+      probeMgr.draft = null; probeMgr.editProbe = null;
+      if (!existingEdge) {
+        config.edges = config.edges.filter(e => !( !e.probeKey && e.from === (isUser ? peerNode.id : resolvedAgentId) && e.to === (isUser ? resolvedAgentId : peerNode.id) ));
         config.edges.push({
           id:'e-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-          from: isUser ? peerNode.id : agentId,
-          to: isUser ? agentId : peerNode.id,
+          from: isUser ? peerNode.id : resolvedAgentId,
+          to: isUser ? resolvedAgentId : peerNode.id,
           probeKey:p.key, ipMask:maskHost(p.host)
         });
+      } else {
+        existingEdge.ipMask = maskHost(p.host);
       }
       serverMeta.probes.set(p.key, {key:p.key, agent:agentId, mode:p.mode || payload.mode, name:uiMeta.name, role:uiMeta.role, flag:uiMeta.flag, ipMask:maskHost(p.host)});
       discoveredKeys.add(p.key);
@@ -3799,13 +3871,17 @@
           <code id="agent-cmd-text" style="display:block;font:11px/1.45 var(--mono);word-break:break-all;user-select:all;color:var(--fg)">${esc(probeMgr.newCmd.cmd)}</code>
           <div style="margin-top:4px;font-size:.69rem;color:var(--dim)">通用一键命令：自动适配 Linux (systemd) 与 OpenWrt 软路由 (免 Python / procd)；非 root 用户把 <code>sh</code> 改为 <code>sudo sh</code>。</div>${httpWarn}
         </div>` : '';
+        const ea = probeMgr.editAgent;
         const pullHtml = pullAgents.map(a => `
           <div class="ed-item">
             <div class="ed-item-main">
               <div class="ed-item-title"><span style="color:${a.online ? 'var(--good)' : 'var(--dim)'}">●</span> ${esc(a.name)} <span class="ed-tag">${esc(a.id)}</span><span class="ed-tag">Agent</span></div>
               <div class="ed-item-sub">${a.online ? 'Agent 在线 · 开启「画布拖拽编辑」拉线即可新增测速' : '等待运行一键安装命令'}</div>
             </div>
-            <button type="button" class="btn btn-xs btn-danger" data-del-agent="${esc(a.id)}">解绑</button>
+            <div style="display:flex;gap:5px;flex-shrink:0">
+              <button type="button" class="btn btn-xs" data-edit-agent="${esc(a.id)}">改</button>
+              <button type="button" class="btn btn-xs btn-danger" data-del-agent="${esc(a.id)}">解绑</button>
+            </div>
           </div>`).join('');
         const otherHtml = otherAgents.map(a => `
           <div class="ed-item">
@@ -3813,22 +3889,24 @@
               <div class="ed-item-title"><span style="color:var(--good)">●</span> ${esc(a.name)} <span class="ed-tag">${esc(a.id)}</span><span class="ed-tag">${esc(a.type === 'local' ? '主控本机' : 'Netdata')}</span></div>
               <div class="ed-item-sub">已通过配置文件接入，可在「用户端延迟测试」或画布拉线中使用</div>
             </div>
+            <button type="button" class="btn btn-xs" style="flex-shrink:0" data-edit-agent="${esc(a.id)}">改</button>
           </div>`).join('');
+        const agRoleCur = ea?.role || 'entry';
         host.innerHTML = `<form class="pub-card" id="backend-agent-form">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <strong style="font-size:.86rem">+ 接入新机器（免 Netdata · 一键命令）</strong>
-            <button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button>
+            <strong style="font-size:.86rem">${ea ? `编辑机器 · ${esc(ea.id)}` : '+ 接入新机器（免 Netdata · 一键命令）'}</strong>
+            <div style="display:flex;gap:6px">${ea ? '<button type="button" class="btn btn-xs btn-ghost" id="ag-cancel-edit">取消</button>' : ''}<button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button></div>
           </div>
           <div class="ed-row">
-            <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required placeholder="如 日本东京 / 家宽软路由"></div>
-            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts('CN')}</select><select name="role" id="ag-role-sel" style="flex:0 0 96px"><option value="entry" selected>入口</option><option value="relay">中转</option><option value="exit">落地</option><option value="user">用户端</option></select></div></div>
+            <div class="field"><label>机器名称</label><input id="ag-name-input" name="name" required value="${esc(ea?.name || '')}" placeholder="如 日本东京 / 家宽软路由"></div>
+            <div class="field"><label>地区与角色</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ea?.flag || 'CN')}</select><select name="role" id="ag-role-sel" style="flex:0 0 96px"><option value="entry"${agRoleCur === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${agRoleCur === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${agRoleCur === 'exit' ? ' selected' : ''}>落地</option><option value="user"${agRoleCur === 'user' ? ' selected' : ''}>用户端</option></select></div></div>
           </div>
-          <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.78rem">同时上报本机实时网速（WAN 口）</strong><small>自动识别默认出口网卡；适合软路由 / 入口机，在画布显示实时速率与流量光点</small></span><input type="checkbox" name="reportTraffic" id="ag-report-tr"></label>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <span class="meta-line" style="font-size:.72rem">${esc(probeMgr.msg || '目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速')}</span>
-            <button type="submit" class="btn btn-primary btn-xs">生成一键命令</button>
+          ${ea ? '' : '<label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.78rem">同时上报本机实时网速（WAN 口）</strong><small>自动识别默认出口网卡；适合软路由 / 入口机，在画布显示实时速率与流量光点</small></span><input type="checkbox" name="reportTraffic" id="ag-report-tr"></label>'}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="meta-line" style="font-size:.72rem">${esc(probeMgr.msg || (ea ? '保存后将同步更新发包机列表与画布对应节点名称' : '目标机器仅需运行一次命令，随后直接在画布拉连线即可增删测速'))}</span>
+            <button type="submit" class="btn btn-primary btn-xs">${ea ? '保存修改' : '生成一键命令'}</button>
           </div>
-          ${cmdBox}
+          ${ea ? '' : cmdBox}
         </form>
         <div class="ed-sec-title"><span>已接入机器 (${probeMgr.agents.length})</span><span style="font-weight:400;color:var(--dim)">纯被测落地可在「节点编排」直接添加</span></div>
         <div class="ed-list">${(pullHtml + otherHtml) || '<div class="meta-line">暂无已接入机器，在上方填名称即可生成一键接入命令</div>'}</div>`;
@@ -3836,11 +3914,15 @@
         return;
       }
       // editorTab === 'userping'
-      const draft = probeMgr.draft;
+      const ep = probeMgr.editProbe;
+      const draft = ep ? null : probeMgr.draft;
       const agList = probeMgr.agents.length ? probeMgr.agents : allNodes.filter(n => n.role === 'entry');
+      const curAg = ep?.agent || draft?.agent || '';
+      const curMode = ep?.mode || 'tcp_only';
+      const curRole = ep?.role || draft?.role || 'user';
       const agOpts = agList.map(a => {
         const stTxt = a.type === 'agent' ? (a.online ? ' · 在线' : ' · 等待接入') : '';
-        return `<option value="${esc(a.id)}"${draft?.agent === a.id ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)}${stTxt})</option>`;
+        return `<option value="${esc(a.id)}"${curAg === a.id ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)}${stTxt})</option>`;
       }).join('');
       const managedHtml = probeMgr.probes.map(mp => {
         const st = getProbeStatus(mp.key);
@@ -3853,34 +3935,37 @@
             <div class="ed-item-title"><span class="dot" data-state="${st.state}"></span>${esc(mp.name || mp.key)} <span class="ed-tag">${esc(mp.agent)}</span><span class="ed-tag">${esc(mp.mode === 'icmp' ? 'ICMP' : mp.mode === 'tcp_only' ? '仅TCP:' + mp.port : 'TCP:' + mp.port)}</span></div>
             <div class="ed-item-sub"><code>${esc(mp.key)}</code> · 延迟 ${rtt}</div>
           </div>
-          ${delBtn}
+          <div style="display:flex;gap:5px;flex-shrink:0">
+            <button type="button" class="btn btn-xs" data-edit-probe="${esc(mp.key)}">改</button>
+            ${delBtn}
+          </div>
         </div>`;
       }).join('');
       host.innerHTML = `<form class="pub-card" id="backend-probe-form">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <strong style="font-size:.86rem">用户端延迟测试${draft ? ` · 连向 ${esc(draft.name)}` : ''}</strong>
-          <div style="display:flex;gap:6px">${draft ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-clear-draft">清除预填</button>' : ''}<button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button></div>
+          <strong style="font-size:.86rem">${ep ? `编辑延迟测试 · ${esc(ep.key)}` : `用户端延迟测试${draft ? ` · 连向 ${esc(draft.name)}` : ''}`}</strong>
+          <div style="display:flex;gap:6px">${ep ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-cancel-edit">取消</button>' : (draft ? '<button type="button" class="btn btn-xs btn-ghost" id="bp-clear-draft">清除预填</button>' : '')}<button type="button" class="btn btn-xs btn-ghost" id="mgr-disconnect">断开</button></div>
         </div>
         <div class="ed-row">
           <div class="field"><label>发包机器</label><select name="agent">${agOpts}</select></div>
           <div class="field"><label>探测方式（纯延迟）</label><select name="mode" id="bp-mode">
-            <option value="tcp_only">仅 TCP 建连延迟（防禁 Ping）</option>
-            <option value="tcp">TCP + ICMP 延迟</option>
-            <option value="icmp">仅 ICMP Ping 延迟</option>
+            <option value="tcp_only"${curMode === 'tcp_only' ? ' selected' : ''}>仅 TCP 建连延迟（防禁 Ping）</option>
+            <option value="tcp"${curMode === 'tcp' ? ' selected' : ''}>TCP + ICMP 延迟</option>
+            <option value="icmp"${curMode === 'icmp' ? ' selected' : ''}>仅 ICMP Ping 延迟</option>
           </select></div>
         </div>
         <div class="ed-row">
-          <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required placeholder="如 example.com:443 或 203.0.113.10"></div>
-          <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="443" placeholder="443"></div>
+          <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required value="${esc(ep?.host || '')}" placeholder="如 example.com:443 或 203.0.113.10"></div>
+          <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="${esc(ep?.port || 443)}"${curMode === 'icmp' ? ' disabled' : ''} placeholder="443"></div>
         </div>
         <div class="ed-row">
-          <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
-          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${(draft?.role || 'user') === 'user' ? ' selected' : ''}>用户</option><option value="entry"${draft?.role === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${draft?.role === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${draft?.role === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
+          <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(ep?.name || draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
+          <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ep?.flag || draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${curRole === 'user' ? ' selected' : ''}>用户</option><option value="entry"${curRole === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${curRole === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${curRole === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
         </div>
         <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.76rem">允许探测内网 IP（IEPL / IX / Tailscale / 局域网）</strong><small>放行 10/172.16/192.168/100.64 段并自动同步所有子机；永久禁止 127.0.0.1 与 169.254 云元数据</small></span><input type="checkbox" data-allow-private-ips${probeMgr.settings?.allowPrivateIps ? ' checked' : ''}></label>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
-          <button type="submit" class="btn btn-primary btn-xs">+ 添加并开始测试</button>
+          <button type="submit" class="btn btn-primary btn-xs">${ep ? '保存修改' : '+ 添加并开始测试'}</button>
         </div>
       </form>
       <div class="ed-sec-title"><span>已创建的延迟测试 (${probeMgr.probes.length})</span><span style="font-weight:400;color:var(--dim)">删除后自动同步停止发包</span></div>
@@ -3920,7 +4005,7 @@
         </form>`;
       })() : '';
 
-      const probeListHtml = probeEdges.map(e => {
+      const probeListHtml = probeEdges.map((e, idx) => {
         const st = getProbeStatus(e.probeKey);
         const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : '—';
         const missing = hasLiveDiscovery && !discoveredKeys.has(e.probeKey);
@@ -3931,10 +4016,12 @@
             : `<button type="button" class="btn btn-xs btn-danger" data-ask-del-probe="${esc(e.probeKey)}">删探测</button>`)
           : '';
         return `<div class="ed-probe-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
             <div class="ed-item-title"><span class="dot" data-state="${st.state}"></span><code>${esc(e.probeKey)}</code>${mp ? `<span class="ed-tag">${esc(mp.mode === 'icmp' ? 'ICMP' : mp.mode === 'tcp_only' ? '仅TCP:' + mp.port : 'TCP:' + mp.port)}</span>` : ''}${e.auto ? '<span class="ed-tag auto">自动识别</span>' : ''}${missing ? '<span class="ed-tag" style="color:#fda4af">后端已移除</span>' : ''}</div>
-            <div style="display:flex;align-items:center;gap:5px">
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
               <span style="font:600 .78rem/1 var(--mono);color:var(--tone,var(--muted))" data-state="${st.state}">${rtt}</span>
+              <button type="button" class="btn btn-xs" data-move-edge="${esc(e.id)}" data-dir="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
+              <button type="button" class="btn btn-xs" data-move-edge="${esc(e.id)}" data-dir="1" title="下移"${idx >= probeEdges.length - 1 ? ' disabled' : ''}>↓</button>
               <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">备注</button>
               ${delBtn}
             </div>
@@ -4019,23 +4106,40 @@
     };
     const agRole = byId('ag-role-sel'), agTr = byId('ag-report-tr');
     if (agRole && agTr) agRole.onchange = () => { if (agRole.value === 'user') agTr.checked = true; };
+    const agCancelEdit = byId('ag-cancel-edit');
+    if (agCancelEdit) agCancelEdit.onclick = () => { probeMgr.editAgent = null; renderEditor(); };
     const agForm = byId('backend-agent-form');
     if (agForm) agForm.onsubmit = ev => {
       ev.preventDefault();
       const fd = new FormData(agForm);
       const name = String(fd.get('name') || '').trim();
       if (!name) return;
-      createBackendAgent({name, flag: String(fd.get('flag') || 'CN'), role: String(fd.get('role') || 'entry'), reportTraffic: Boolean(fd.get('reportTraffic'))});
+      const flag = String(fd.get('flag') || 'CN'), role = String(fd.get('role') || 'entry');
+      if (probeMgr.editAgent) {
+        updateBackendAgent(probeMgr.editAgent.id, {name, flag, role});
+      } else {
+        createBackendAgent({name, flag, role, reportTraffic: Boolean(fd.get('reportTraffic'))});
+      }
     };
     const copyAgBtn = byId('copy-agent-cmd');
     if (copyAgBtn && probeMgr.newCmd) copyAgBtn.onclick = () => {
       copyText(probeMgr.newCmd.cmd).then(() => { copyAgBtn.textContent = '已复制 ✓'; setTimeout(() => { copyAgBtn.textContent = '复制命令'; }, 1800); });
     };
+    host.querySelectorAll('[data-edit-agent]').forEach(btn => btn.onclick = () => {
+      const a = probeMgr.agents.find(x => x.id === btn.dataset.editAgent);
+      if (a) { probeMgr.editAgent = {...a}; probeMgr.msg = ''; renderEditor(); setTimeout(() => byId('ag-name-input')?.focus(), 30); }
+    });
     host.querySelectorAll('[data-del-agent]').forEach(btn => btn.onclick = () => {
       if (confirm(`确认解绑并移除机器 ${btn.dataset.delAgent} 及其探测任务？`)) deleteBackendAgent(btn.dataset.delAgent);
     });
     const clrDraft = byId('bp-clear-draft');
     if (clrDraft) clrDraft.onclick = () => { probeMgr.draft = null; renderEditor(); };
+    const bpCancelEdit = byId('bp-cancel-edit');
+    if (bpCancelEdit) bpCancelEdit.onclick = () => { probeMgr.editProbe = null; renderEditor(); };
+    host.querySelectorAll('[data-edit-probe]').forEach(btn => btn.onclick = () => {
+      const mp = probeMgr.probes.find(x => x.key === btn.dataset.editProbe);
+      if (mp) { probeMgr.editProbe = {...mp}; probeMgr.draft = null; probeMgr.msg = ''; renderEditor(); setTimeout(() => byId('bp-host')?.focus(), 30); }
+    });
     const bpForm = byId('backend-probe-form');
     if (bpForm) bpForm.onsubmit = ev => {
       ev.preventDefault();
@@ -4047,12 +4151,13 @@
       const agent = String(fd.get('agent') || 'gz').trim();
       const mode = String(fd.get('mode') || 'tcp');
       const name = String(fd.get('name') || host).trim();
+      const isEdit = Boolean(probeMgr.editProbe);
       const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
       const slug = ascii ? `${agent}-${ascii}`.slice(0, 32).replace(/-+$/, '') : '';
-      const key = slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`;
+      const key = isEdit ? probeMgr.editProbe.key : (slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`);
       const role = String(fd.get('role') || 'user'), flag = String(fd.get('flag') || 'CN');
-      const targetNodeId = probeMgr.draft?.targetNodeId || null;
-      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role, targetNodeId});
+      const targetNodeId = isEdit ? null : (probeMgr.draft?.targetNodeId || null);
+      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role, targetNodeId, isEdit});
     };
     host.querySelectorAll('[data-ask-del-probe]').forEach(btn => btn.onclick = () => {
       probeMgr.confirmDel = btn.dataset.askDelProbe; renderEditor();
@@ -4072,6 +4177,9 @@
       if (i < 0 || j < 0 || j >= config.nodes.length) return;
       [config.nodes[i], config.nodes[j]] = [config.nodes[j], config.nodes[i]];
       saveConfig(); renderEditor(); renderAll(true);
+    });
+    host.querySelectorAll('[data-move-edge]').forEach(btn => btn.onclick = () => {
+      reorderEdgeOrder(btn.dataset.moveEdge, Number(btn.dataset.dir), true, true);
     });
     host.querySelectorAll('[data-quick-edge]').forEach(sel => sel.onchange = () => {
       const id = sel.dataset.quickEdge, field = sel.dataset.field, val = sel.value;
@@ -4108,6 +4216,9 @@
       const idx = config.nodes.findIndex(n => n.id === id);
       if (idx >= 0) config.nodes[idx] = payload; else config.nodes.push(payload);
       saveConfig(); editingItem = null;
+      if (probeMgr.status === 'ready' && probeMgr.agents.some(a => a.id === id)) {
+        void updateBackendAgent(id, {name: payload.name, flag: payload.flag, role: payload.role}, true);
+      }
       syncDiscoveredProbes(discoveredKeys);
       renderEditor(); renderAll(true);
     };
@@ -5081,9 +5192,73 @@
     highlightSingleRoute(sr || null);
     renderRouteRailAndTelemetry(lastRailCounts, false);
   });
-  byId('mini-grid').addEventListener('click', ev => {
+  function reorderEdgeOrder(srcId, targetOrDir, isDelta = false, useAll = false) {
+    if (!isAdminUnlocked()) return;
+    const vis = useAll ? getActiveGraph().edges.filter(e => e.probeKey) : getFilteredGraph().edges;
+    vis.forEach(e => { if (e.auto) promoteAutoEdge(e.id); });
+    promoteAutoEdge(srcId);
+    const ids = vis.map(e => e.id);
+    const visIdx = ids.indexOf(srcId);
+    let dstId = targetOrDir;
+    if (isDelta) {
+      const dstVisIdx = visIdx + Number(targetOrDir);
+      if (visIdx < 0 || dstVisIdx < 0 || dstVisIdx >= ids.length) return;
+      dstId = ids[dstVisIdx];
+    }
+    const si = config.edges.findIndex(e => e.id === srcId);
+    const di = config.edges.findIndex(e => e.id === dstId);
+    if (si < 0 || di < 0 || si === di) return;
+    const [moved] = config.edges.splice(si, 1);
+    config.edges.splice(di, 0, moved);
+    saveConfig(); lastMiniStructSig = ''; renderMiniGrid();
+    if (byId('editor-drawer').classList.contains('open')) renderEditor();
+  }
+  let dragMiniEdgeId = null;
+  const miniGridEl = byId('mini-grid');
+  miniGridEl.addEventListener('click', ev => {
+    const mv = ev.target.closest('[data-move-mini]');
+    if (mv) { ev.stopPropagation(); reorderEdgeOrder(mv.dataset.moveMini, Number(mv.dataset.dir), true); return; }
     const card = ev.target.closest('[data-open-edge]');
     if (card) openEdgeDetail(card.dataset.openEdge, card.dataset.probeKey);
+  });
+  miniGridEl.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.target.closest('button')) return;
+    const card = ev.target.closest('[data-open-edge]');
+    if (card) { ev.preventDefault(); openEdgeDetail(card.dataset.openEdge, card.dataset.probeKey); }
+  });
+  miniGridEl.addEventListener('dragstart', ev => {
+    const card = ev.target.closest('.mini-card[draggable="true"]');
+    if (!card || !isAdminUnlocked()) return;
+    dragMiniEdgeId = card.dataset.edgeUid;
+    card.classList.add('dragging');
+    ev.dataTransfer.effectAllowed = 'move';
+    try { ev.dataTransfer.setData('text/plain', dragMiniEdgeId); } catch {}
+  });
+  miniGridEl.addEventListener('dragover', ev => {
+    if (!dragMiniEdgeId) return;
+    const card = ev.target.closest('.mini-card[data-edge-uid]');
+    if (!card || card.dataset.edgeUid === dragMiniEdgeId) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    miniGridEl.querySelectorAll('.mini-card.drag-over').forEach(el => { if (el !== card) el.classList.remove('drag-over'); });
+    card.classList.add('drag-over');
+  });
+  miniGridEl.addEventListener('dragleave', ev => {
+    const card = ev.target.closest('.mini-card.drag-over');
+    if (card && !card.contains(ev.relatedTarget)) card.classList.remove('drag-over');
+  });
+  miniGridEl.addEventListener('drop', ev => {
+    if (!dragMiniEdgeId) return;
+    const card = ev.target.closest('.mini-card[data-edge-uid]');
+    ev.preventDefault();
+    miniGridEl.querySelectorAll('.mini-card.drag-over,.mini-card.dragging').forEach(el => el.classList.remove('drag-over', 'dragging'));
+    if (card && card.dataset.edgeUid && card.dataset.edgeUid !== dragMiniEdgeId) reorderEdgeOrder(dragMiniEdgeId, card.dataset.edgeUid, false);
+    dragMiniEdgeId = null;
+  });
+  miniGridEl.addEventListener('dragend', () => {
+    dragMiniEdgeId = null;
+    miniGridEl.querySelectorAll('.mini-card.drag-over,.mini-card.dragging').forEach(el => el.classList.remove('drag-over', 'dragging'));
   });
   byId('editor-tabs').addEventListener('click', ev => {
     const btn = ev.target.closest('[data-tab]');

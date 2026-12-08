@@ -490,9 +490,9 @@ def public_agents(agents: list) -> list:
             seen = max(float(a.get("lastSeen") or 0), float(_AGENT_SEEN.get(aid) or 0))
             item["online"] = seen > 0 and (now - seen) < 45
             item["lastSeen"] = int(seen) if seen else 0
-            for k in ("role", "flag"):
-                if a.get(k):
-                    item[k] = a[k]
+        for k in ("role", "flag"):
+            if a.get(k):
+                item[k] = a[k]
         out.append(item)
     return out
 
@@ -927,6 +927,27 @@ class Handler(BaseHTTPRequestHandler):
                 agents.append(entry)
                 save_json(AGENTS_FILE, agents)
             return self.send_json(200, {"ok": True, "agent": public_agents([entry])[0], "agentToken": raw_tok})
+        if path.startswith("/api/probes/agents/"):
+            aid = unquote(path[len("/api/probes/agents/"):]).strip()
+            if not KEY_RE.match(aid):
+                return self.send_json(400, {"ok": False, "error": "Invalid agent id"})
+            name = str(body.get("name") or "").strip()[:40]
+            if not name:
+                return self.send_json(400, {"ok": False, "error": "Agent name required"})
+            role = str(body.get("role") or "").strip().lower()
+            flag = str(body.get("flag") or "").strip().upper()
+            with LOCK:
+                agents = load_json(AGENTS_FILE, [])
+                target = next((a for a in agents if a.get("id") == aid), None)
+                if not target:
+                    return self.send_json(404, {"ok": False, "error": "Agent not found"})
+                target["name"] = name
+                if role in ("user", "entry", "relay", "exit"):
+                    target["role"] = role
+                if flag in ("CN", "HK", "TW", "SG", "JP", "KR", "US", "DE", "GB", "OTHER"):
+                    target["flag"] = flag
+                save_json(AGENTS_FILE, agents)
+            return self.send_json(200, {"ok": True, "agent": public_agents([target])[0]})
         if path == "/api/probes/settings":
             allow_priv = bool(body.get("allowPrivateIps"))
             new_st = {"allowPrivateIps": allow_priv}
