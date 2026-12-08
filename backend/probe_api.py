@@ -903,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Accel-Expires", "0")
             else:
-                ttl = 60 if after <= -86400 else (5 if after <= -1800 else 1)
+                ttl = 120 if after <= -21600 else (30 if after <= -1800 else (5 if after <= -300 else 2))
                 self.send_header("Cache-Control", f"public, max-age={ttl}")
                 self.send_header("X-Accel-Expires", str(ttl))
             self.send_header("Content-Length", str(len(raw)))

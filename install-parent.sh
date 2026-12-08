@@ -203,6 +203,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Nice=10
+IOSchedulingClass=idle
 Environment=MALLOC_ARENA_MAX=1
 EnvironmentFile=${APP_DIR}/env
 ExecStart=/usr/bin/python3 ${APP_DIR}/probe_api.py
@@ -257,7 +259,7 @@ ${LISTEN_V6}
         limit_except GET HEAD { deny all; }
         limit_req zone=api_data_rl burst=20 nodelay;
         proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_cache netdata_api; proxy_cache_key "probes_meta"; proxy_cache_valid 200 2s; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        proxy_cache netdata_api; proxy_cache_key "probes_meta"; proxy_cache_valid 200 5s; proxy_cache_use_stale updating error timeout; proxy_cache_background_update on; proxy_ignore_headers Cache-Control Expires Set-Cookie;
         add_header X-Content-Type-Options "nosniff" always;
     }
     location ^~ /api/probes {
@@ -286,8 +288,7 @@ ${LISTEN_V6}
         if (\$arg_points !~ "^(3|30|60|90|120|144|288|300|360|720|4320)\$") { return 403; }
         proxy_pass http://127.0.0.1:${API_PORT}; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr; proxy_http_version 1.1;
         proxy_cache netdata_api; proxy_cache_key "v3d|\$arg_contexts|\$arg_after|\$arg_points|\$arg_group_by|\$arg_time_group|\$arg_tier|\$arg_options|\$arg_format";
-        proxy_cache_bypass \$http_authorization; proxy_no_cache \$http_authorization;
-        proxy_cache_valid 200 1s; proxy_cache_lock on; proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        proxy_cache_valid 200 2s; proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504; proxy_cache_background_update on; proxy_cache_lock on; proxy_ignore_headers Cache-Control Expires Set-Cookie;
         add_header X-Content-Type-Options "nosniff" always;
     }
     location / { return 404; }
