@@ -2723,6 +2723,61 @@
     return null;
   }
 
+  function detectNodeIntraPlan(node) {
+    const edgeBound = new Set(config.edges.map(e => e.probeKey).filter(Boolean));
+    const unboundKeys = [...new Set([...discoveredKeys, ...probeMgr.probes.map(p => p.key), ...(node?.intraProbeKey ? [node.intraProbeKey] : [])])]
+      .filter(k => k === node?.intraProbeKey || !edgeBound.has(k)).sort();
+    const nl = String(node?.name || '').toLowerCase(), idl = String(node?.id || '').toLowerCase(), thl = String(node?.trafficHost || '').toLowerCase();
+    const allAg = probeMgr.agents.length ? probeMgr.agents : serverMeta.agents;
+    const ag = allAg.find(a => a.id === node?.id)
+      || allAg.find(a => thl === ('agent:' + a.id.toLowerCase()))
+      || allAg.find(a => a.name && a.name.toLowerCase() === nl) || null;
+    if (node?.intraProbeKey && !edgeBound.has(node.intraProbeKey)) {
+      const st = getProbeStatus(node.intraProbeKey);
+      const rtt = Number.isFinite(st.rtt) ? `（实时 ${num(st.rtt, 1)} ms）` : '';
+      return {kind:'existing', probeKey:node.intraProbeKey, agentId:ag?.id || '', unboundKeys, desc:`✓ 已自动绑定端内探针 ${node.intraProbeKey}${rtt}`};
+    }
+    const scoreKey = k => {
+      const kl = k.toLowerCase(), pm = probeMgr.probes.find(p => p.key === k) || serverMeta.probes.get(k);
+      if (ag && pm?.agent === ag.id && (kl.includes('intra') || pm?.host === '8.8.8.8' || pm?.host === '1.1.1.1')) return 100;
+      if (kl.includes('intra') && ((idl && kl.includes(idl)) || (thl && kl.includes(thl.replace(/^agent:/, ''))) || (nl.includes('野草') && kl.includes('yecao')) || (nl.includes('ggy') && kl.includes('ggy')))) return 90;
+      if (kl.endsWith('-intra') && discoveredHostMap.get(k) && thl && discoveredHostMap.get(k).toLowerCase() === thl) return 85;
+      return 0;
+    };
+    const best = unboundKeys.map(k => ({k, s:scoreKey(k)})).filter(x => x.s > 0).sort((a, b) => b.s - a.s)[0];
+    if (best) {
+      const st = getProbeStatus(best.k);
+      const rtt = Number.isFinite(st.rtt) ? `（实时 ${num(st.rtt, 1)} ms）` : '';
+      return {kind:'existing', probeKey:best.k, agentId:ag?.id || '', unboundKeys, desc:`✓ 已自动识别端内探针 ${best.k}${rtt}`};
+    }
+    if (ag && probeMgr.status === 'ready') {
+      return {kind:'auto_create', probeKey:'', agentId:ag.id, unboundKeys, desc:`⚡ 检测到接入节点「${ag.name || ag.id}」，保存时将自动创建 Ping 8.8.8.8 端内探针`};
+    }
+    const isParent = probeMgr.status === 'ready' && !ag && (
+      (node?.trafficHost && !node.trafficHost.startsWith('agent:') && trafficState.byHost.has(node.trafficHost))
+      || config.edges.some(e => e.from === node?.id && e.probeKey && !probeMgr.probes.some(p => p.key === e.probeKey))
+    );
+    if (isParent) {
+      return {kind:'auto_create', probeKey:'', agentId:'local', unboundKeys, desc:'⚡ 检测到主控本机节点，保存时将自动创建 Ping 8.8.8.8 端内探针'};
+    }
+    return {kind:'manual', probeKey:'', agentId:'', unboundKeys, desc:'✎ 该节点未接入探针，直接填一个端内参考延迟（ms）即可'};
+  }
+
+  async function ensureNodeIntraProbe(node, plan) {
+    if (plan.probeKey) return plan.probeKey;
+    if (plan.kind !== 'auto_create' || !plan.agentId) return '';
+    const base = (String(node.id || plan.agentId).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 22) || 'ix') + '-intra';
+    const res = await fetch('/api/probes', {
+      method:'POST',
+      headers:{'Content-Type':'application/json', ...(probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {})},
+      body:JSON.stringify({key:base, agent:plan.agentId, mode:'icmp', host:'8.8.8.8', port:null, name:(node.name || base).slice(0, 24) + '端内', role:'relay_exit', flag:node.flag || 'JP'})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+    void refreshProbeMgr();
+    return base;
+  }
+
   function nodeAggregateState(nodeId, edges) {
     const linked = edges.filter(e => (e.from === nodeId || e.to === nodeId) && e.probeKey);
     const node = [...config.nodes, ...autoNodes].find(n => n.id === nodeId);
@@ -4377,10 +4432,9 @@
       const flagOpts = Object.entries(FLAGS).map(([k, v]) => `<option value="${k}">${esc(v.name)} (${k})</option>`).join('');
       const formHtml = editingItem?.kind === 'node' ? (() => {
         const n = editingItem.data;
+        const plan = detectNodeIntraPlan(n);
         const intraOn = Boolean(n.intraProbeKey || (Number.isFinite(Number(n.intraMs)) && Number(n.intraMs) > 0));
-        const edgeBoundPks = new Set(config.edges.map(e => e.probeKey).filter(Boolean));
-        const allPks = [...new Set([...discoveredKeys, ...probeMgr.probes.map(p => p.key), ...(n.intraProbeKey ? [n.intraProbeKey] : [])])].filter(k => k === n.intraProbeKey || !edgeBoundPks.has(k)).sort();
-        const canAutoPing = probeMgr.status === 'ready' && Boolean(n.id) && probeMgr.agents.some(a => a.id === n.id);
+        const intraMode = (n.intraProbeKey || (!n.intraMs && plan.kind !== 'manual')) ? 'auto' : 'manual';
         return `<form class="ed-form" id="node-form">
           <div style="font-size:.86rem;font-weight:600">${n.id ? '编辑节点' : '新增节点'}</div>
           <div class="ed-row">
@@ -4398,17 +4452,21 @@
             <div class="field"><label>副标题 / 备注</label><input name="subtitle" value="${esc(n.subtitle || '')}" placeholder="如 落地 · 203.0.*.*"></div>
           </div>
           ${trafficState.byHost.size ? `<div class="field"><label>绑定流量主机（节点右下角整机实时速率）</label><select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>自动按节点名/Agent匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>不显示流量</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select></div>` : ''}
-          <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.76rem">开启 IX / 专线端内延迟（按需）</strong><small>仅国内入口侧 IX/专线需要；支持本机出向 Ping 8.8.8.8 实时测速或手动填写固定值</small></span><input type="checkbox" id="nf-intra-on" name="intraOn"${intraOn ? ' checked' : ''}></label>
+          <label class="switch-row" style="padding:6px 9px;margin:0"><span><strong style="font-size:.76rem">开启 IX / 专线端内延迟（自动检测）</strong><small>打开并点保存即可自动匹配或创建本机 Ping 8.8.8.8 端内测速，无需手动选探针</small></span><input type="checkbox" id="nf-intra-on" name="intraOn"${intraOn ? ' checked' : ''}></label>
           <div id="nf-intra-box" style="display:${intraOn ? 'flex' : 'none'};flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:rgba(15,23,42,.35)">
-            <div class="ed-row">
-              <div class="field"><label>实时端内探针（不额外生成画布节点）</label><select name="intraProbeKey" id="nf-intra-pk"><option value="">无（使用右侧手动端内延迟）</option>${allPks.map(k => `<option value="${esc(k)}"${n.intraProbeKey === k ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
-              <div class="field"><label>手动端内延迟 ms（未绑探针时生效）</label><input name="intraMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(n.intraMs)) && Number(n.intraMs) > 0 ? esc(n.intraMs) : ''}" placeholder="如 33.2"></div>
+            <div class="meta-line" id="nf-intra-msg" style="font-size:.73rem;color:${plan.kind === 'manual' ? 'var(--warn)' : 'var(--good-soft)'}">${esc(plan.desc)}</div>
+            <div style="display:flex;gap:10px;font-size:.74rem;color:var(--muted)">
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="intraMode" value="auto"${intraMode === 'auto' ? ' checked' : ''}${plan.kind === 'manual' ? ' disabled' : ''}> 自动实时探测（推荐）</label>
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="intraMode" value="manual"${intraMode === 'manual' ? ' checked' : ''}> 手动填写固定值</label>
             </div>
-            ${canAutoPing ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="meta-line" id="nf-intra-msg" style="font-size:.71rem">由本机常规出向 Ping 8.8.8.8，零 TLS/转发口风险</span><button type="button" class="btn btn-xs" id="nf-create-intra" data-node-id="${esc(n.id)}">+ 一键建 Ping 8.8.8.8 探针</button></div>` : ''}
+            <div id="nf-intra-manual-wrap" class="field" style="display:${intraMode === 'manual' ? 'flex' : 'none'}"><label>手动端内延迟 ms</label><input name="intraMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(n.intraMs)) && Number(n.intraMs) > 0 ? esc(n.intraMs) : ''}" placeholder="如 33.2"></div>
+            <details style="font-size:.72rem;color:var(--dim)"><summary style="cursor:pointer;user-select:none">高级：手动指定已有端内探针（一般无需调整）</summary>
+              <div class="field" style="margin-top:6px"><select name="intraProbeKey" id="nf-intra-pk"><option value="">自动检测（推荐）</option>${plan.unboundKeys.map(k => `<option value="${esc(k)}"${n.intraProbeKey === k ? ' selected' : ''}>${esc(k)}</option>`).join('')}</select></div>
+            </details>
           </div>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
-            <button type="submit" class="btn btn-primary">保存节点</button>
+            <button type="submit" class="btn btn-primary" id="nf-save-btn">保存节点</button>
           </div>
         </form>`;
       })() : `<button type="button" class="btn btn-primary" id="ed-add-node" style="width:100%;justify-content:center;margin-bottom:10px">+ 新增节点（入口 / 中转 / 落地）</button>`;
@@ -4848,48 +4906,51 @@
       const tmp = edge.from; edge.from = edge.to; edge.to = tmp;
       saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
     });
-    const nfIntraOn = byId('nf-intra-on'), nfIntraBox = byId('nf-intra-box'), nfCreateIntra = byId('nf-create-intra');
+    const nfIntraOn = byId('nf-intra-on'), nfIntraBox = byId('nf-intra-box'), nfManualWrap = byId('nf-intra-manual-wrap');
     if (nfIntraOn && nfIntraBox) nfIntraOn.onchange = () => { nfIntraBox.style.display = nfIntraOn.checked ? 'flex' : 'none'; };
-    if (nfCreateIntra) nfCreateIntra.onclick = async () => {
-      const nid = nfCreateIntra.dataset.nodeId, msg = byId('nf-intra-msg'), sel = byId('nf-intra-pk');
-      if (!nid || !sel) return;
-      const slug = (nid.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 22) || 'ix') + '-intra';
-      nfCreateIntra.disabled = true;
-      if (msg) msg.textContent = '正在创建出向 Ping 8.8.8.8 端内探针…';
-      try {
-        const res = await fetch('/api/probes', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json', ...(probeMgr.token ? {'Authorization': 'Bearer ' + probeMgr.token} : {})},
-          body: JSON.stringify({key: slug, agent: nid, mode: 'icmp', host: '8.8.8.8', port: null, name: (editingItem?.data?.name || nid) + '端内', role: 'relay_exit', flag: editingItem?.data?.flag || 'JP'})
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-        if (![...sel.options].some(o => o.value === slug)) sel.add(new Option(slug, slug, true, true));
-        sel.value = slug;
-        if (msg) msg.textContent = `已创建 ${slug}，点击「保存节点」即可生效`;
-        void refreshProbeMgr();
-      } catch (err) {
-        if (msg) msg.textContent = '创建失败：' + (err.message || err);
-      } finally { nfCreateIntra.disabled = false; }
-    };
+    host.querySelectorAll('input[name="intraMode"]').forEach(r => r.onchange = () => {
+      if (nfManualWrap) nfManualWrap.style.display = r.value === 'manual' && r.checked ? 'flex' : 'none';
+    });
     const nodeForm = byId('node-form');
-    if (nodeForm) nodeForm.onsubmit = ev => {
+    if (nodeForm) nodeForm.onsubmit = async ev => {
       ev.preventDefault();
       const fd = new FormData(nodeForm);
       const id = editingItem.data.id || ('n-' + Date.now().toString(36));
       promoteAutoNode(id);
       const trafficHost = String(fd.get('trafficHost') || '').trim();
       const intraEnabled = Boolean(fd.get('intraOn'));
-      const intraProbeKey = intraEnabled ? String(fd.get('intraProbeKey') || '').trim() : '';
-      const intraMsNum = intraEnabled ? Number(fd.get('intraMs')) : NaN;
+      const intraMode = String(fd.get('intraMode') || 'auto');
+      let intraProbeKey = intraEnabled ? String(fd.get('intraProbeKey') || '').trim() : '';
+      let intraMsNum = intraEnabled && intraMode === 'manual' ? Number(fd.get('intraMs')) : NaN;
       const prevNode = config.nodes.find(n => n.id === id);
+      const nameVal = String(fd.get('name')).trim();
+      if (!nameVal) return;
+      const draftNode = {id, name:nameVal, flag:String(fd.get('flag')), role:String(fd.get('role')), trafficHost};
+      if (intraEnabled && intraMode === 'auto' && !intraProbeKey) {
+        const plan = detectNodeIntraPlan({...prevNode, ...draftNode});
+        if (plan.probeKey) {
+          intraProbeKey = plan.probeKey;
+        } else if (plan.kind === 'auto_create') {
+          const btn = byId('nf-save-btn'), msg = byId('nf-intra-msg');
+          if (btn) btn.disabled = true;
+          if (msg) msg.textContent = '正在自动创建本机 Ping 8.8.8.8 端内探针…';
+          try {
+            intraProbeKey = await ensureNodeIntraProbe(draftNode, plan);
+          } catch (err) {
+            if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = '自动创建失败：' + (err.message || err); }
+            if (btn) btn.disabled = false;
+            return;
+          }
+        }
+      }
       const payload = {
         ...(Number.isFinite(prevNode?.x) ? {x:prevNode.x, y:prevNode.y} : {}),
-        id, name:String(fd.get('name')).trim(), flag:String(fd.get('flag')), role:String(fd.get('role')), subtitle:String(fd.get('subtitle')).trim(),
+        ...draftNode, subtitle:String(fd.get('subtitle')).trim(),
         ...(trafficHost ? {trafficHost} : {}),
         ...(intraProbeKey && SAFE_ID_RE.test(intraProbeKey) ? {intraProbeKey} : {}),
         ...(Number.isFinite(intraMsNum) && intraMsNum > 0 && intraMsNum <= 5000 ? {intraMs: Math.round(intraMsNum * 10) / 10} : {})
       };
+      if (!trafficHost) delete payload.trafficHost;
       if (!payload.name) return;
       const idx = config.nodes.findIndex(n => n.id === id);
       if (idx >= 0) config.nodes[idx] = payload; else config.nodes.push(payload);
@@ -5684,6 +5745,13 @@
     const hostOpts = trafficState.byHost.size && n.role !== 'user'
       ? `<select name="trafficHost"><option value=""${!n.trafficHost ? ' selected' : ''}>流量主机：自动按名匹配</option><option value="__none__"${n.trafficHost === '__none__' ? ' selected' : ''}>流量主机：不显示</option>${[...trafficState.byHost.values()].map(h => `<option value="${esc(h.host)}"${n.trafficHost === h.host ? ' selected' : ''}>${esc(h.host)} (${esc(formatRate(h.totalKbps))})</option>`).join('')}</select>`
       : '';
+    const plan = n.role !== 'user' ? detectNodeIntraPlan(n) : null;
+    const intraOn = Boolean(n.intraProbeKey || (Number.isFinite(Number(n.intraMs)) && Number(n.intraMs) > 0));
+    const intraHtml = plan ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:.74rem;padding:4px 6px;border:1px solid var(--line);border-radius:7px;cursor:pointer"><span>IX/专线端内延迟（自动检测）</span><input type="checkbox" id="pop-intra-on" name="intraOn"${intraOn ? ' checked' : ''}></label>
+      <div id="pop-intra-sub" style="display:${intraOn ? 'flex' : 'none'};flex-direction:column;gap:4px">
+        <div id="pop-intra-msg" style="font-size:.69rem;color:${plan.kind === 'manual' ? 'var(--warn)' : 'var(--good-soft)'};line-height:1.35">${esc(plan.desc)}</div>
+        ${plan.kind === 'manual' ? `<input name="intraMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(n.intraMs)) && Number(n.intraMs) > 0 ? esc(n.intraMs) : ''}" placeholder="手动端内延迟 ms（如 33.2）">` : ''}
+      </div>` : '';
     pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>快捷编辑节点</strong><button type="button" class="btn btn-xs btn-ghost" id="pop-close">✕</button></div>
       <form id="pop-form" style="display:flex;flex-direction:column;gap:7px">
         <input name="name" required value="${esc(n.name)}" placeholder="节点名称">
@@ -5699,9 +5767,10 @@
         </div>
         <input name="subtitle" value="${esc(n.subtitle || '')}" placeholder="副标题 / 备注">
         ${hostOpts}
+        ${intraHtml}
         <div style="display:flex;justify-content:space-between;gap:6px;margin-top:2px">
           <button type="button" class="btn btn-xs btn-danger" id="pop-del">删节点</button>
-          <button type="submit" class="btn btn-xs btn-primary">保存</button>
+          <button type="submit" class="btn btn-xs btn-primary" id="pop-save">保存</button>
         </div>
       </form>`;
     const r = stage.getBoundingClientRect();
@@ -5720,7 +5789,9 @@
       config.edges = config.edges.filter(e => e.from !== nodeId && e.to !== nodeId);
       saveConfig(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); closeCanvasPop(); renderAll(true);
     };
-    byId('pop-form').onsubmit = ev => {
+    const popIntraOn = byId('pop-intra-on'), popIntraSub = byId('pop-intra-sub');
+    if (popIntraOn && popIntraSub) popIntraOn.onchange = () => { popIntraSub.style.display = popIntraOn.checked ? 'flex' : 'none'; };
+    byId('pop-form').onsubmit = async ev => {
       ev.preventDefault();
       const fd = new FormData(ev.target);
       promoteAutoNode(nodeId);
@@ -5732,6 +5803,31 @@
         target.subtitle = String(fd.get('subtitle')).trim();
         const th = String(fd.get('trafficHost') || '').trim();
         if (th) target.trafficHost = th; else delete target.trafficHost;
+        if (plan) {
+          if (fd.get('intraOn')) {
+            const pNow = detectNodeIntraPlan(target);
+            if (pNow.probeKey) {
+              target.intraProbeKey = pNow.probeKey; delete target.intraMs;
+            } else if (pNow.kind === 'auto_create') {
+              const btn = byId('pop-save'), msg = byId('pop-intra-msg');
+              if (btn) btn.disabled = true;
+              if (msg) msg.textContent = '正在自动创建 Ping 8.8.8.8 端内探针…';
+              try {
+                target.intraProbeKey = await ensureNodeIntraProbe(target, pNow); delete target.intraMs;
+              } catch (err) {
+                if (msg) { msg.style.color = 'var(--bad)'; msg.textContent = '自动创建失败：' + (err.message || err); }
+                if (btn) btn.disabled = false;
+                return;
+              }
+            } else {
+              const im = Number(fd.get('intraMs'));
+              delete target.intraProbeKey;
+              if (Number.isFinite(im) && im > 0 && im <= 5000) target.intraMs = Math.round(im * 10) / 10;
+            }
+          } else {
+            delete target.intraProbeKey; delete target.intraMs;
+          }
+        }
         saveConfig();
         if (isAdminUnlocked() && !standalone && (probeMgr.agents.some(a => a.id === target.id) || serverMeta.agents.some(a => a.id === target.id))) {
           void updateBackendAgent(target.id, {name: target.name, flag: target.flag, role: target.role});

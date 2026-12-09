@@ -343,6 +343,8 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         self.assertEqual(out["nodes"][0]["intraMs"], 33.2)
         self.assertNotIn("intraProbeKey", out["nodes"][1])
         self.assertNotIn("intraMs", out["nodes"][1])
+        lp = probe_api.validate_probe({"key": "local-intra", "agent": "local", "mode": "icmp", "host": "8.8.8.8"}, [])
+        self.assertEqual((lp["agent"], lp["mode"]), ("local", "icmp"))
 
 
 if __name__ == "__main__":

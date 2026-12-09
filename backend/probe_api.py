@@ -144,12 +144,21 @@ def validate_host(host: str, allow_private: bool = False) -> str:
         if is_forbidden_ip(resolved, allow_private=allow_private):
             raise ValueError("Domain resolves to a private or reserved IP")
     return h
+_LOCAL_AGENT = {"id": "local", "name": "主控本机", "type": "local", "netdata_dir": "/etc/netdata/go.d"}
+
+
+def _agents_with_local(agents: list) -> list:
+    if any(a.get("id") == "local" for a in agents):
+        return agents
+    return list(agents) + [_LOCAL_AGENT]
+
+
 def validate_probe(body: dict, agents: list, allow_private: bool = False) -> dict:
     key = str(body.get("key", "")).strip()
     if not KEY_RE.match(key):
         raise ValueError("key must be 2-40 chars [a-zA-Z0-9_-]")
     agent = str(body.get("agent", "")).strip()
-    if agent not in {a["id"] for a in agents}:
+    if agent not in {a["id"] for a in _agents_with_local(agents)}:
         raise ValueError(f"Unknown agent: {agent}")
     mode = str(body.get("mode", "tcp_only")).strip().lower()
     if mode not in ("tcp", "tcp_only", "icmp"):
@@ -1082,10 +1091,11 @@ class Handler(BaseHTTPRequestHandler):
                     agents, probes = load_json(AGENTS_FILE, []), load_json(PROBES_FILE, [])
                 old_probe = next((p for p in probes if p["key"] == probe["key"]), None)
                 new_probes = [p for p in probes if p["key"] != probe["key"]] + [probe]
-                agent = next(a for a in agents if a["id"] == probe["agent"])
+                all_ag = _agents_with_local(agents)
+                agent = next(a for a in all_ag if a["id"] == probe["agent"])
                 sync_agent(agent, new_probes, check_key=probe["key"])
                 if old_probe and old_probe.get("agent") != probe["agent"]:
-                    old_agent = next((a for a in agents if a["id"] == old_probe["agent"]), None)
+                    old_agent = next((a for a in all_ag if a["id"] == old_probe["agent"]), None)
                     if old_agent:
                         sync_agent(old_agent, new_probes)
                         if old_agent.get("type") == "agent":
@@ -1155,7 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not old:
                     return self.send_json(404, {"ok": False, "error": "Probe not found"})
                 new_probes = [p for p in probes if p["key"] != key]
-                agent = next((a for a in agents if a["id"] == old["agent"]), None)
+                agent = next((a for a in _agents_with_local(agents) if a["id"] == old["agent"]), None)
                 if agent:
                     sync_agent(agent, new_probes)
                 with LOCK:
