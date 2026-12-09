@@ -1275,7 +1275,6 @@
   const num = (v, d) => Number.isFinite(v) ? v.toFixed(d) : '—';
   const ratio = (n, d) => d > 0 ? num(100 * n / d, 2) : '—';
   const flagSvgHtml = (code, w = 18, h = 12) => '<svg class="flag-inline" width="' + w + '" height="' + h + '" viewBox="0 0 18 12" aria-hidden="true">' + (FLAGS[code] || FLAGS.OTHER).svg + '</svg>';
-  let config = loadConfig();
   let range = 30, timer = null, liveRequest = null, historyRequest = null, nextHistory = 0, restart = false;
   let failures = 0, lastUpdate = null, latestSnapshot = null, attempted = false, historyPhase = 'loading';
   let demoMode = false;
@@ -1420,6 +1419,11 @@
   }
 
   let hashPreviewMode = false;
+  function cloneInitialFallback() {
+    const isDemoTpl = DEFAULT_CONFIG.nodes.length === 4 && DEFAULT_CONFIG.nodes[0]?.id === 'entry-a' && DEFAULT_CONFIG.nodes[3]?.id === 'exit-sg';
+    if (standalone || !isDemoTpl) return cloneDefault();
+    return {version: 2, settings: {...DEFAULT_CONFIG.settings, pageLayout: defaultPageLayout(DEFAULT_CONFIG.settings.showList)}, nodes: [], edges: [], hiddenProbes: []};
+  }
   function loadConfig() {
     try {
       const m = location.hash.match(/(?:^#|&)cfg=([A-Za-z0-9_-]+)/);
@@ -1430,12 +1434,13 @@
     } catch {}
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return cloneDefault();
-      return normalizeConfig(JSON.parse(raw)) || cloneDefault();
+      if (!raw) return cloneInitialFallback();
+      return normalizeConfig(JSON.parse(raw)) || cloneInitialFallback();
     } catch {
-      return cloneDefault();
+      return cloneInitialFallback();
     }
   }
+  let config = loadConfig();
 
   const SENSITIVE_HOST_RE = /(\d{1,3}\.\d{1,3}|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:|[a-zA-Z0-9-]+\.[a-zA-Z]{2,}|\*)/;
   function sanitizeExportConfig(cfg) {
@@ -3181,7 +3186,7 @@
     svg.innerHTML = `${defs}<g id="topo-viewport" transform="translate(${viewState.x},${viewState.y}) scale(${viewState.scale})">${entryMarkup}<g class="layer-paths">${edgePathMarkup}</g><g class="layer-flows">${flowMarkup}</g><g class="layer-pills">${edgePillMarkup}</g><g class="layer-nodes">${nodeMarkup}</g><path id="temp-wire" class="temp-wire" d=""/></g>`;
     lastHoverKey = ''; svg.classList.remove('has-hover');
     const rtp = byId('route-trace-panel'); if (rtp) rtp.hidden = true;
-    if (!viewState.fitted) fitView();
+    if (!viewState.fitted && nodes.length) fitView();
     else applyViewport();
   }
   function applyViewport() {
