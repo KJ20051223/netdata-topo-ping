@@ -1722,7 +1722,10 @@
     const allNodes = () => [...config.nodes, ...autoNodes];
     const findNode = pred => allNodes().find(pred);
     const ensureAutoNode = (id, name, flag, role, subtitle) => {
-      let node = findNode(n => n.id === id || (n.name.toLowerCase() === name.toLowerCase() && n.role === role));
+      const nl = String(name || '').toLowerCase();
+      let node = findNode(n => n.id === id
+        || (n.trafficHost && n.trafficHost.toLowerCase() === nl)
+        || (n.name.toLowerCase() === nl && (n.role === role || ((n.role === 'relay' || n.role === 'relay_exit') && (role === 'relay' || role === 'relay_exit')))));
       if (!node) {
         node = {id, name, flag, role, subtitle, auto:true};
         autoNodes.push(node);
@@ -1754,16 +1757,19 @@
         const entryId = ag ? ensureAutoNode(ag.id, ag.name, ag.flag || 'CN', 'entry', '入口') : (findNode(n => n.role === 'entry')?.id || ensureAutoNode('auto-entry', '默认入口', 'CN', 'entry', '入口'));
         fromId = ensureAutoNode('auto-usr-' + key, key, 'CN', 'user', '用户 · 自动识别');
         toId = entryId;
-      } else if (parts.length >= 2 && PREFIX_HINTS[parts[0].toLowerCase()]) {
-        const h = PREFIX_HINTS[parts[0].toLowerCase()];
+      } else if (parts.length >= 2 && (PREFIX_HINTS[parts[0].toLowerCase()] || findNode(n => n.id === parts[0].toLowerCase()))) {
+        const p0 = parts[0].toLowerCase();
+        const exFrom = findNode(n => n.id === p0);
+        const h = PREFIX_HINTS[p0];
         const rest = parts.slice(1).join(' ');
-        fromId = ensureAutoNode(parts[0].toLowerCase(), h.name, h.flag, h.role, ROLE_LABELS[h.role]);
+        fromId = exFrom ? exFrom.id : ensureAutoNode(p0, h.name, h.flag, h.role, ROLE_LABELS[h.role]);
         const existingTarget = findNode(n => n.id === 'ix-' + parts.slice(1).join('-') + '-node' || n.name.toLowerCase() === rest.toLowerCase());
         toId = existingTarget ? existingTarget.id : ensureAutoNode('auto-dst-' + key, rest.toUpperCase(), inferFlagFromName(rest), 'exit', '自动识别 · 落地');
       } else {
         const entry = hostHint ? ensureAutoNode(hostHint.id, hostHint.name, 'CN', 'entry', '入口') : (findNode(n => n.role === 'entry')?.id || ensureAutoNode('auto-entry', '默认入口', 'CN', 'entry', '入口'));
         fromId = entry;
-        toId = ensureAutoNode('auto-dst-' + key, key, inferFlagFromName(key), 'exit', '自动识别 · 落地');
+        const exDst = findNode(n => n.name.toLowerCase() === key.toLowerCase() || n.name.toLowerCase() === parts.slice(1).join(' ').toLowerCase());
+        toId = exDst ? exDst.id : ensureAutoNode('auto-dst-' + key, key, inferFlagFromName(key), 'exit', '自动识别 · 落地');
       }
       if (fromId === toId) toId = ensureAutoNode('auto-dst-' + key, key, inferFlagFromName(key), 'exit', '自动识别');
       autoEdges.push({id:'auto-edge-' + key, from:fromId, to:toId, probeKey:key, ipMask:'自动识别', auto:true});
@@ -2136,6 +2142,7 @@
     const devUser = isDeviceUser(fromNode);
     if (fromNode?.role === 'user' && !devUser) return null;
     const list = Array.isArray(edgeOrList) ? edgeOrList : [edgeOrList];
+    if (list.some(e => e?.trafficKey === '__none__' || e?.trafficHost === '__none__')) return null;
     const explicitKey = list.map(e => e?.trafficKey).find(Boolean)
       || list.map(e => e?.probeKey ? `${e.probeKey}@link:${e.probeKey}` : '').find(k => k && trafficState.live.has(k));
     if (explicitKey && trafficState.live.has(explicitKey)) {
@@ -2148,7 +2155,15 @@
     }
     const explicitHost = list.map(e => e?.trafficHost).find(Boolean);
     if (devUser && !explicitHost) return null;
-    const host = (explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null) || matchNodeHostName(fromNode) || matchNodeHostName(toNode);
+    const fromHost = matchNodeHostName(fromNode), toHost = matchNodeHostName(toNode);
+    let pickedHost = explicitHost && trafficState.byHost.has(explicitHost) ? explicitHost : null;
+    if (!pickedHost && fromHost && toHost && fromNode && toNode) {
+      const allE = getActiveGraph().edges;
+      const fromTargets = new Set(allE.filter(e => e.from === fromNode.id).map(e => e.to)).size;
+      const toSources = new Set(allE.filter(e => e.to === toNode.id).map(e => e.from)).size;
+      pickedHost = (fromTargets > 1 && toSources <= 1) ? toHost : fromHost;
+    }
+    const host = pickedHost || fromHost || toHost;
     const agg = host ? trafficState.byHost.get(host) : null;
     if (!agg || !agg.items.length) return null;
     const choices = agg.items.length > 1
@@ -5604,7 +5619,7 @@
     const e = list[0];
     const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)}</option>`).join('');
     const trOpts = trafficState.live.size
-      ? `<select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)}</option>`).join('')}</select>`
+      ? `<select name="trafficKey"><option value="">自动匹配流量</option><option value="__none__"${e.trafficKey === '__none__' ? ' selected' : ''}>不显示流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)}</option>`).join('')}</select>`
       : '';
     pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>编辑 / 剪断连线</strong><button type="button" class="btn btn-xs btn-ghost" id="pop-close">✕</button></div>
       <form id="pop-edge-form" style="display:flex;flex-direction:column;gap:7px">
