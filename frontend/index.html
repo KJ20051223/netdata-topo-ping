@@ -1538,6 +1538,7 @@
     adminUnlocked = false; probeMgr.token = ''; probeMgr.status = 'idle'; probeMgr.msg = ''; probeMgr.confirmDel = null;
     try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
     if (canvasEditMode) setCanvasEditMode(false);
+    if (pageEditMode) setPageEditMode(false);
     closeDrawers(); syncAdminUi(); renderMiniGrid();
   }
   async function verifyAdminToken(tokenInput, silent = false) {
@@ -1708,7 +1709,8 @@
       });
       if (config.edges.length !== beforeLen) {
         for (const nid of dropped) {
-          if (!config.edges.some(e => e.from === nid || e.to === nid)) config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
+          const isRegAg = serverMeta.agents.some(a => a.id === nid) || probeMgr.agents.some(a => a.id === nid);
+          if (!config.edges.some(e => e.from === nid || e.to === nid) && !isRegAg) config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
         }
         healed = true;
       }
@@ -2484,14 +2486,20 @@
     const rank = new Map();
     const visiting = new Set();
     const hasUsers = nodes.some(n => n.role === 'user');
+    const nodeById = new Map(nodes.map(n => [n.id, n]));
+    const isRelayTier = r => r === 'relay' || r === 'relay_exit';
     function getRank(id) {
       if (rank.has(id)) return rank.get(id);
       if (visiting.has(id)) return 0;
       visiting.add(id);
+      const node = nodeById.get(id);
       const parents = inMap.get(id) || [];
       let r = 0;
-      for (const p of parents) r = Math.max(r, getRank(p) + 1);
-      const node = nodes.find(n => n.id === id);
+      for (const p of parents) {
+        const pn = nodeById.get(p);
+        if (pn && node && isRelayTier(pn.role) && isRelayTier(node.role)) continue;
+        r = Math.max(r, getRank(p) + 1);
+      }
       if (node?.role === 'entry' && hasUsers) r = Math.max(r, 1);
       if (!parents.length && node?.role === 'exit' && nodes.some(n => n.role === 'entry')) r = hasUsers ? 2 : 1;
       visiting.delete(id);
@@ -2499,6 +2507,11 @@
       return r;
     }
     nodes.forEach(n => getRank(n.id));
+    const nonExitRanks = nodes.filter(n => n.role !== 'exit').map(n => rank.get(n.id) ?? 0);
+    if (nonExitRanks.length) {
+      const exitMinRank = Math.max(...nonExitRanks) + 1;
+      nodes.forEach(n => { if (n.role === 'exit') rank.set(n.id, Math.max(rank.get(n.id) ?? 0, exitMinRank)); });
+    }
     const maxRank = Math.max(0, ...rank.values());
     const layers = Array.from({length: maxRank + 1}, () => []);
     nodes.forEach(n => layers[rank.get(n.id)].push(n));
@@ -2649,7 +2662,7 @@
       const sv = group.items.map(e => Number(e.staticMs)).filter(v => Number.isFinite(v) && v > 0);
       if (sv.length) {
         const avg = sv.reduce((a, b) => a + b, 0) / sv.length;
-        const txt = '~' + (avg >= 100 ? Math.round(avg) : num(avg, avg < 10 ? 1 : 0)) + ' ms';
+        const txt = '~' + (Math.abs(avg - Math.round(avg)) < 0.05 ? Math.round(avg) : num(avg, 1)) + ' ms';
         return {state:'good', rttText:txt, count:group.items.length, rtt:avg, stale:false};
       }
       return {state:'good', rttText:'静态连线', count:group.items.length, rtt:null, stale:false};
@@ -2682,7 +2695,8 @@
     const {nodes, edges} = getFilteredGraph();
     const groups = groupEdges(edges);
     const layout = computeLayout(nodes, groups);
-    byId('topo-count').textContent = `节点 ${nodes.length} · 探测链路 ${edges.length}${activeFilter ? '（已筛选）' : ''}`;
+    const probeCnt = edges.filter(e => e.probeKey).length, staticCnt = edges.length - probeCnt;
+    byId('topo-count').textContent = `节点 ${nodes.length} · 探测 ${probeCnt}${staticCnt ? ` · 参考 ${staticCnt}` : ''}${activeFilter ? '（已筛选）' : ''}`;
 
     // Port offsets for multi-branch clarity
     const outGroups = new Map(), inGroups = new Map();
@@ -2860,6 +2874,14 @@
       if (!p1 || !p2) return null;
       const laneRatio = groups.length > 1 ? 0.28 + (0.44 * (idx % Math.min(groups.length, 5))) / Math.max(1, Math.min(groups.length, 5) - 1) : 0.5;
       if (layout.vertical) {
+        if (Math.abs(p1.y - p2.y) < 10) {
+          const sx = p1.x + nw / 2, tx = p2.x + nw / 2, sy = p1.y + nh, ty = p2.y + nh + 8;
+          const cy = sy + 36, mx = (sx + tx) / 2;
+          const d = `M ${sx} ${sy} Q ${mx.toFixed(1)} ${cy.toFixed(1)} ${tx} ${ty}`;
+          const pointAt = t => { const u = 1 - t; return {x: u*u*sx + 2*u*t*mx + t*t*tx, y: u*u*sy + 2*u*t*cy + t*t*ty}; };
+          maxArcY = Math.max(maxArcY, cy + 16);
+          return {g, geom: {d, pointAt}, m: edgeGroupMetrics(g)};
+        }
         const x1 = portOffset(outGroups.get(g.from), g, p1.x + nw / 2, nw * 0.62);
         const x2 = portOffset(inGroups.get(g.to), g, p2.x + nw / 2, nw * 0.62);
         const y1 = p1.y + nh, y2 = p2.y - 8;
@@ -2878,8 +2900,10 @@
             return np && np !== p1 && np !== p2 && np.y + NODE_H > topY + 6 && np.y < botY - 6 && np.x + NODE_W > minX + 12 && np.x < maxX - 12;
           });
           if (!vBlocked) {
-            const vx1 = p1.x + NODE_W / 2, vy1 = above ? p1.y : p1.y + NODE_H;
-            const vx2 = p2.x + NODE_W / 2, vy2 = above ? p2.y + NODE_H + 8 : p2.y - 8;
+            const hasRev = groups.some(o => o.from === g.to && o.to === g.from);
+            const xOff = hasRev ? (below ? 18 : -18) : 0;
+            const vx1 = p1.x + NODE_W / 2 + xOff, vy1 = above ? p1.y : p1.y + NODE_H;
+            const vx2 = p2.x + NODE_W / 2 + xOff, vy2 = above ? p2.y + NODE_H + 8 : p2.y - 8;
             return {g, geom: buildVerticalEdgePath(vx1, vy1, vx2, vy2, laneRatio, style), m: edgeGroupMetrics(g)};
           }
         }
@@ -3144,9 +3168,9 @@
 
   function computeGlobalTraffic(nodes) {
     if (!trafficState.byHost.size) return null;
-    const pickHosts = role => [...new Set(nodes.filter(n => n.role === role).map(n => matchNodeHostName(n)).filter(h => h && trafficState.byHost.has(h)))];
+    const pickHosts = (...roles) => [...new Set(nodes.filter(n => roles.includes(n.role)).map(n => matchNodeHostName(n)).filter(h => h && trafficState.byHost.has(h)))];
     let hosts = pickHosts('entry');
-    if (!hosts.length) hosts = pickHosts('relay');
+    if (!hosts.length) hosts = pickHosts('relay', 'relay_exit');
     if (!hosts.length) hosts = [...trafficState.byHost.keys()];
     let inKbps = 0, outKbps = 0;
     for (const h of hosts) {
@@ -3159,9 +3183,9 @@
     const isAll = trafficState.volAllByHost.size > 0;
     const map = isAll ? trafficState.volAllByHost : trafficState.volByHost;
     if (!map.size) return null;
-    const pickHosts = role => [...new Set(nodes.filter(n => n.role === role).map(n => matchNodeHostName(n)).filter(h => h && map.has(h)))];
+    const pickHosts = (...roles) => [...new Set(nodes.filter(n => roles.includes(n.role)).map(n => matchNodeHostName(n)).filter(h => h && map.has(h)))];
     let hosts = pickHosts('entry');
-    if (!hosts.length) hosts = pickHosts('relay');
+    if (!hosts.length) hosts = pickHosts('relay', 'relay_exit');
     if (!hosts.length) hosts = [...map.keys()];
     let inBytes = 0, outBytes = 0;
     for (const h of hosts) {
@@ -3213,7 +3237,8 @@
       const valid = sel.hops.length - sel.missing;
       const badCnt = sel.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
       const rttTxt = sel.total !== null ? `${num(sel.total, 1)}<small>ms</small>` : '—';
-      const entryNode = nodes.find(n => sel.nodeIds?.includes(n.id) && n.role === 'entry');
+      const entryNode = nodes.find(n => sel.nodeIds?.includes(n.id) && n.role === 'entry' && matchNodeHostName(n))
+        || nodes.find(n => sel.nodeIds?.includes(n.id) && (n.role === 'relay_exit' || n.role === 'relay') && matchNodeHostName(n));
       const eHost = entryNode ? matchNodeHostName(entryNode) : null;
       const eMap = isAll ? trafficState.volAllByHost : trafficState.volByHost;
       const eVol = eHost ? eMap.get(eHost) : null;
@@ -3278,7 +3303,7 @@
       return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
     });
     const filterNode = activeFilter ? nodeMap.get(activeFilter) : null;
-    const railFocus = filterNode?.role === 'exit' ? {nodeId: activeFilter} : null;
+    const railFocus = (filterNode?.role === 'exit' || filterNode?.role === 'relay_exit') ? {endNodeId: activeFilter} : null;
     cachedAllRoutes = enumerateChainRoutes(groupedAll, railFocus, nodeMap);
     if (selectedRouteKey && !cachedAllRoutes.some(r => r.key === selectedRouteKey)) selectedRouteKey = null;
     renderTelemetryBar(counts, fromPoll);
@@ -3656,7 +3681,8 @@
             const peer = nodeMap.get(e.from === node.id ? e.to : e.from);
             const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
             const pairId = e.from + '->' + e.to;
-            const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : '静态');
+            const sm = Number(e.staticMs);
+            const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : (Number.isFinite(sm) && sm > 0 ? '~' + (Math.abs(sm - Math.round(sm)) < 0.05 ? Math.round(sm) : num(sm, 1)) + ' ms' : '静态'));
             return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="${esc(e.probeKey || '')}">
               <div><div class="ed-item-title">${e.from === node.id ? '→' : '←'} ${peer ? flagSvgHtml(peer.flag, 15, 10) + ' ' + esc(peer.name) : '?'}</div>
               <div class="ed-item-sub">探测键: ${esc(e.probeKey || '无')} · ${esc(e.ipMask || '—')}</div></div>
@@ -4181,7 +4207,7 @@
       } else if (uiMeta.isEdit && peerNode.id !== resolvedAgentId) {
         peerNode.name = uiMeta.name; peerNode.flag = uiMeta.flag; peerNode.role = uiMeta.role;
       }
-      const rRank = {user:0, entry:1, relay:2, exit:3};
+      const rRank = {user:0, entry:1, relay:2, relay_exit:2, exit:3};
       const agNodeRole = agentNode?.role || agMeta?.role || 'entry';
       const peerRole = peerNode.role || uiMeta.role || 'user';
       const isUser = !uiMeta.targetNodeId && (peerRole === 'user' || (rRank[peerRole] ?? 0) < (rRank[agNodeRole] ?? 1));
@@ -4222,7 +4248,8 @@
       const removedNodes = config.edges.filter(e => e.probeKey === key).flatMap(e => [e.from, e.to]);
       config.edges = config.edges.filter(e => e.probeKey !== key);
       for (const nid of new Set(removedNodes)) {
-        if (!config.edges.some(e => e.from === nid || e.to === nid)) {
+        const isRegAg = serverMeta.agents.some(a => a.id === nid) || probeMgr.agents.some(a => a.id === nid);
+        if (!config.edges.some(e => e.from === nid || e.to === nid) && !isRegAg) {
           config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
         }
       }
@@ -5348,6 +5375,7 @@
     const MAX_STEPS = 8000, MAX_ROUTES = 200;
     const recordRoute = (nodeIds, pathEdges) => {
       if (!pathEdges.length) return;
+      if (focusFilter?.endNodeId && nodeIds.at(-1) !== focusFilter.endNodeId) return;
       if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
       if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
       const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown'}));
@@ -5539,9 +5567,13 @@
     byId('pop-close').onclick = closeCanvasPop;
     byId('pop-del').onclick = () => {
       promoteAutoNode(nodeId);
+      config.hiddenProbes = config.hiddenProbes || [];
+      for (const e of config.edges) {
+        if ((e.from === nodeId || e.to === nodeId) && e.probeKey && !config.hiddenProbes.includes(e.probeKey)) config.hiddenProbes.push(e.probeKey);
+      }
       config.nodes = config.nodes.filter(x => x.id !== nodeId);
       config.edges = config.edges.filter(e => e.from !== nodeId && e.to !== nodeId);
-      saveConfig(); closeCanvasPop(); renderAll(true);
+      saveConfig(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); closeCanvasPop(); renderAll(true);
     };
     byId('pop-form').onsubmit = ev => {
       ev.preventDefault();
@@ -5556,6 +5588,9 @@
         const th = String(fd.get('trafficHost') || '').trim();
         if (th) target.trafficHost = th; else delete target.trafficHost;
         saveConfig();
+        if (isAdminUnlocked() && !standalone && (probeMgr.agents.some(a => a.id === target.id) || serverMeta.agents.some(a => a.id === target.id))) {
+          void updateBackendAgent(target.id, {name: target.name, flag: target.flag, role: target.role});
+        }
       }
       closeCanvasPop(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(true);
     };
