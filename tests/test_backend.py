@@ -331,6 +331,19 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
                 try: probe_api._ND_POOL.get_nowait()
                 except Exception: break
 
+    def test_sanitize_topology_preserves_valid_node_intra_fields(self):
+        out = probe_api.sanitize_public_topology({
+            "nodes": [
+                {"id": "ix1", "name": "ggy ix", "role": "relay_exit", "intraProbeKey": "ggy-ix-intra", "intraMs": 33.24},
+                {"id": "ix2", "name": "bad", "intraProbeKey": "../evil", "intraMs": -5},
+            ],
+            "edges": [],
+        })
+        self.assertEqual(out["nodes"][0]["intraProbeKey"], "ggy-ix-intra")
+        self.assertEqual(out["nodes"][0]["intraMs"], 33.2)
+        self.assertNotIn("intraProbeKey", out["nodes"][1])
+        self.assertNotIn("intraMs", out["nodes"][1])
+
 
 if __name__ == "__main__":
     unittest.main()

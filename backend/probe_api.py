@@ -431,7 +431,7 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
 
 
 _SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)", re.IGNORECASE)
-_NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost")
+_NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost", "intraProbeKey", "intraMs")
 _EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs", "staticMs")
 _SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag", "pageLayout")
 _PAGE_BLOCK_IDS = ("telemetry", "status", "filter", "workspace", "list", "footer")
@@ -484,6 +484,21 @@ def sanitize_public_topology(topo):
         sub = cn.get("subtitle")
         if isinstance(sub, str) and _SENSITIVE_TEXT_RE.search(sub):
             cn["subtitle"] = ""
+        if "intraProbeKey" in cn:
+            ipk = str(cn.get("intraProbeKey") or "").strip()
+            if re.match(r"^[a-zA-Z0-9_.-]{1,64}$", ipk):
+                cn["intraProbeKey"] = ipk
+            else:
+                cn.pop("intraProbeKey", None)
+        if "intraMs" in cn:
+            try:
+                im = float(cn["intraMs"])
+                if 0 < im <= 5000:
+                    cn["intraMs"] = round(im, 1)
+                else:
+                    cn.pop("intraMs", None)
+            except Exception:
+                cn.pop("intraMs", None)
         nodes.append(cn)
     for e in (topo.get("edges") or [])[:128]:
         if not isinstance(e, dict) or not isinstance(e.get("from"), str) or not isinstance(e.get("to"), str):

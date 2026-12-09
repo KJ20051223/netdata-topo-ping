@@ -48,6 +48,7 @@ assert.match(html, /SAFE_ROLES\s*=\s*new Set\(\['user',\s*'entry',\s*'relay',\s*
 assert.match(html, /filterNode\.role === 'relay_exit' \? \[\] : \[activeFilter\]/, 'filtering a relay_exit node must walk upstream only');
 assert.match(html, /nodeMap\?\.get\(u\)\?\.role === 'relay_exit'/, 'enumerateChainRoutes must record relay_exit as a terminal route as well as relay');
 console.log('[OK] frontend audit fix assertions passed');
+assert.ok(html.includes('getNodeIntraStatus') && html.includes('nf-intra-on') && html.includes('node-intra-g'), 'node intra-line latency UI must be present');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
 const port = 18923;
