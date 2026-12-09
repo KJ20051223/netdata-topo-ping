@@ -2544,21 +2544,30 @@
   }
 
   function buildVerticalEdgePath(x1, y1, x2, y2, laneRatio, style) {
-    const dy = y2 - y1;
+    const dy = y2 - y1, s = dy >= 0 ? 1 : -1;
+    if (Math.abs(x2 - x1) < 2) {
+      return {d:`M ${x1} ${y1} L ${x2} ${y2}`, pointAt:t => ({x:x1, y:y1 + dy * t})};
+    }
     if (style !== 'ortho') {
-      const c1y = y1 + Math.max(32, Math.abs(dy) * 0.45), c2y = y2 - Math.max(32, Math.abs(dy) * 0.45);
+      const pad = Math.min(Math.abs(dy) * 0.65, Math.max(24, Math.abs(dy) * 0.45));
+      const c1y = y1 + s * pad, c2y = y2 - s * pad;
       const d = `M ${x1} ${y1} C ${x1.toFixed(1)} ${c1y.toFixed(1)}, ${x2.toFixed(1)} ${c2y.toFixed(1)}, ${x2} ${y2}`;
       const pointAt = t => { const u = 1 - t; return { x: u*u*u*x1 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x2, y: u*u*u*y1 + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*y2 }; };
       return {d, pointAt};
     }
     const bendY = y1 + dy * laneRatio;
     const d = `M ${x1} ${y1} V ${bendY.toFixed(1)} H ${x2} V ${y2}`;
-    const pointAt = t => { const py = y1 + dy * t; return py <= bendY - 2 ? {x:x1, y:py} : py >= bendY + 2 ? {x:x2, y:py} : {x:(x1 + x2) / 2, y:bendY}; };
+    const pointAt = t => { const py = y1 + dy * t; return (py - bendY) * s <= -2 ? {x:x1, y:py} : (py - bendY) * s >= 2 ? {x:x2, y:py} : {x:(x1 + x2) / 2, y:bendY}; };
     return {d, pointAt};
   }
 
-  function buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY = null) {
+  function buildEdgePath(x1, y1, x2, y2, laneRatio, style, bypassY = null, loopRight = false) {
     const dy = y2 - y1, dx = x2 - x1;
+    if (loopRight) {
+      const mx = Math.max(x1, x2) + 46, r = Math.min(12, Math.abs(dy) / 2), sy = dy >= 0 ? 1 : -1;
+      const d = `M ${x1} ${y1} H ${mx - r} Q ${mx} ${y1} ${mx} ${y1 + sy * r} V ${y2 - sy * r} Q ${mx} ${y2} ${mx - r} ${y2} H ${x2}`;
+      return {d, pointAt:t => ({x:mx, y:y1 + dy * t})};
+    }
     if (bypassY !== null && dx > 20) {
       const c1x = x1 + dx * 0.28, c2x = x2 - dx * 0.28;
       const d = `M ${x1} ${y1} C ${c1x.toFixed(1)} ${bypassY.toFixed(1)}, ${c2x.toFixed(1)} ${bypassY.toFixed(1)}, ${x2} ${y2}`;
@@ -2574,11 +2583,6 @@
     if (Math.abs(dy) < 2) {
       return {d:`M ${x1} ${y1} L ${x2} ${y2}`, pointAt:t => ({x:x1 + dx * t, y:y1})};
     }
-    if (dx <= 20) {
-      const mx = Math.max(x1, x2) + 46, r = Math.min(12, Math.abs(dy) / 2), sy = dy > 0 ? 1 : -1;
-      const d = `M ${x1} ${y1} H ${mx - r} Q ${mx} ${y1} ${mx} ${y1 + sy * r} V ${y2 - sy * r} Q ${mx} ${y2} ${mx - r} ${y2} H ${x2}`;
-      return {d, pointAt:t => ({x:mx, y:y1 + dy * t})};
-    }
     if (style !== 'ortho') {
       const c1x = x1 + dx * 0.46, c2x = x2 - dx * 0.46;
       const d = `M ${x1} ${y1} C ${c1x.toFixed(1)} ${y1}, ${c2x.toFixed(1)} ${y2}, ${x2} ${y2}`;
@@ -2591,14 +2595,15 @@
       };
       return {d, pointAt};
     }
-    const bendX = x1 + Math.max(26, Math.min(dx - 26, dx * laneRatio));
+    const sx = dx >= 0 ? 1 : -1;
+    const bendX = x1 + dx * laneRatio;
     const r = Math.min(14, Math.abs(dy) / 2, Math.abs(bendX - x1) / 2, Math.abs(x2 - bendX) / 2);
-    const sy = dy > 0 ? 1 : -1;
-    const d = `M ${x1} ${y1} H ${bendX - r} Q ${bendX} ${y1} ${bendX} ${y1 + sy * r} V ${y2 - sy * r} Q ${bendX} ${y2} ${bendX + r} ${y2} H ${x2}`;
+    const sy = dy >= 0 ? 1 : -1;
+    const d = `M ${x1} ${y1} H ${bendX - sx * r} Q ${bendX} ${y1} ${bendX} ${y1 + sy * r} V ${y2 - sy * r} Q ${bendX} ${y2} ${bendX + sx * r} ${y2} H ${x2}`;
     const pointAt = t => {
       const px = x1 + dx * t;
-      if (px <= bendX - 2) return {x:px, y:y1};
-      if (px >= bendX + 2) return {x:px, y:y2};
+      if ((px - bendX) * sx <= -2) return {x:px, y:y1};
+      if ((px - bendX) * sx >= 2) return {x:px, y:y2};
       return {x:bendX, y:(y1 + y2) / 2};
     };
     return {d, pointAt};
@@ -2863,6 +2868,28 @@
       }
       const y1 = portOffset(outGroups.get(g.from), g, p1.y + NODE_H / 2, 34);
       const y2 = portOffset(inGroups.get(g.to), g, p2.y + NODE_H / 2, 34);
+      if (p2.x < p1.x + NODE_W + 24 && p1.x < p2.x + NODE_W + 24) {
+        const above = p2.y + NODE_H + 16 <= p1.y, below = p1.y + NODE_H + 16 <= p2.y;
+        if (above || below) {
+          const topY = above ? p2.y + NODE_H : p1.y + NODE_H, botY = above ? p1.y : p2.y;
+          const minX = Math.min(p1.x, p2.x), maxX = Math.max(p1.x, p2.x) + NODE_W;
+          const vBlocked = nodes.some(n => {
+            const np = layout.pos.get(n.id);
+            return np && np !== p1 && np !== p2 && np.y + NODE_H > topY + 6 && np.y < botY - 6 && np.x + NODE_W > minX + 12 && np.x < maxX - 12;
+          });
+          if (!vBlocked) {
+            const vx1 = p1.x + NODE_W / 2, vy1 = above ? p1.y : p1.y + NODE_H;
+            const vx2 = p2.x + NODE_W / 2, vy2 = above ? p2.y + NODE_H + 8 : p2.y - 8;
+            return {g, geom: buildVerticalEdgePath(vx1, vy1, vx2, vy2, laneRatio, style), m: edgeGroupMetrics(g)};
+          }
+        }
+        const geom = buildEdgePath(p1.x + NODE_W, y1, p2.x + NODE_W + 8, y2, laneRatio, style, null, true);
+        return {g, geom, m: edgeGroupMetrics(g)};
+      }
+      if (p2.x + NODE_W + 24 <= p1.x) {
+        const geom = buildEdgePath(p1.x, y1, p2.x + NODE_W + 8, y2, laneRatio, style, null, false);
+        return {g, geom, m: edgeGroupMetrics(g)};
+      }
       const x1 = p1.x + NODE_W, x2 = p2.x - 8;
       let bypassY = null;
       if (x2 - x1 > NODE_W + 40) {
