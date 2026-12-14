@@ -139,26 +139,23 @@ probe_one() {
     fi
   fi
   if [ "$mode" = "tcp" ] || [ "$mode" = "icmp" ]; then
-    local pout
-    pout=$(ping -c 1 -W 2 "$host" 2>/dev/null)
-    sent=1
-    case "$pout" in
-      *time=*)
-        rtt="${pout#*time=}"
-        rtt="${rtt%% *}"
-        rcv=1
-        ;;
-      *)
-        rtt=""
-        rcv=0
-        ;;
-    esac
+    local pout rmin="" ravg="" rmax=""
+    pout=$(ping -c 3 -W 2 "$host" 2>/dev/null)
+    sent=3
+    read -r rcv rmin ravg rmax <<EOF
+$(printf '%s\n' "$pout" | awk '
+  /packets transmitted/ { if (match($0, /[0-9]+ (packets )?received/)) { r=substr($0,RSTART,RLENGTH); sub(/[^0-9].*/,"",r); rcv=r+0 } }
+  /min\/avg\/max/ { split($0,a,"="); gsub(/^[ \t]+/,"",a[2]); split(a[2],b,/[ \/]+/); if (b[2]+0>0) { mn=b[1]; av=b[2]; mx=b[3] } }
+  END { printf "%d %s %s %s\n", rcv+0, mn, av, mx }
+')
+EOF
+    rtt="$ravg"
   fi
   local j="{\"key\":\"${key}\""
   [ -n "$st" ] && j="${j},\"status\":\"${st}\""
   [ -n "$lat" ] && j="${j},\"latencyMs\":${lat}"
-  [ -n "$sent" ] && j="${j},\"sent\":${sent},\"received\":${rcv}"
-  [ -n "$rtt" ] && j="${j},\"minMs\":${rtt},\"maxMs\":${rtt},\"avgMs\":${rtt}"
+  [ -n "$sent" ] && j="${j},\"sent\":${sent},\"received\":${rcv:-0}"
+  [ -n "$rtt" ] && j="${j},\"minMs\":${rmin:-$rtt},\"maxMs\":${rmax:-$rtt},\"avgMs\":${rtt}"
   printf '%s}\n' "$j" > "$outf"
 }
 

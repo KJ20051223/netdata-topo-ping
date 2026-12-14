@@ -51,6 +51,7 @@ console.log('[OK] frontend audit fix assertions passed');
 assert.ok(html.includes('getNodeIntraStatus') && html.includes('detectNodeIntraPlan') && html.includes('nf-intra-on') && html.includes('pop-intra-on') && html.includes('node-intra-g'), 'node auto-detect intra-line latency UI must be present');
 assert.ok(html.indexOf('let config = loadConfig();') > html.indexOf('const PAGE_BLOCK_IDS ='), 'loadConfig() must run after PAGE_BLOCK_IDS/SAFE_ID_RE to avoid TDZ');
 assert.ok(html.includes('cloneInitialFallback') && html.includes('!viewState.fitted && nodes.length'), 'online cold load must not flash 4-node demo template');
+assert.ok(html.includes('applySiteBranding') && html.includes('compressLogoFile') && html.includes('id="site-favicon"') && html.includes('id="brand-form"'), 'custom site logo and title branding UI must be present');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
 const port = 18923;

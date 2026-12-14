@@ -346,6 +346,23 @@ class TestProbeApiSecurityAndCorrectness(unittest.TestCase):
         lp = probe_api.validate_probe({"key": "local-intra", "agent": "local", "mode": "icmp", "host": "8.8.8.8"}, [])
         self.assertEqual((lp["agent"], lp["mode"]), ("local", "icmp"))
 
+    def test_sanitize_topology_validates_site_branding_and_blocks_svg_logo(self):
+        good_png = "data:image/png;base64," + ("A" * 64)
+        bad_svg = "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+"
+        out_ok = probe_api.sanitize_public_topology({
+            "nodes": [], "edges": [],
+            "settings": {"siteTitle": "My Topo", "siteSubtitle": "Custom Sub", "siteLogo": good_png}
+        })
+        self.assertEqual(out_ok["settings"]["siteTitle"], "My Topo")
+        self.assertEqual(out_ok["settings"]["siteSubtitle"], "Custom Sub")
+        self.assertEqual(out_ok["settings"]["siteLogo"], good_png)
+        out_bad = probe_api.sanitize_public_topology({
+            "nodes": [], "edges": [],
+            "settings": {"siteTitle": "  ", "siteLogo": bad_svg}
+        })
+        self.assertNotIn("siteTitle", out_bad["settings"])
+        self.assertNotIn("siteLogo", out_bad["settings"])
+
 
 if __name__ == "__main__":
     unittest.main()

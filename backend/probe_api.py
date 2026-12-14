@@ -442,7 +442,8 @@ def scrub_netdata_fast_bytes(raw_bytes: bytes) -> bytes:
 _SENSITIVE_TEXT_RE = re.compile(r"(\b\d{1,3}\.\d{1,3}\.(?:\d{1,3}\.\d{1,3}|\*)|[0-9a-fA-F]{0,4}:[0-9a-fA-F]{0,4}:[0-9a-fA-F:]*|\b[a-zA-Z0-9-]+\.(?:com|net|org|io|xyz|top|cc|cn|hk|tw|jp|sg|us|uk|de|me|dev|app|cloud|site|online|shop|vip|icu|win|info|biz|co|gg|tv|ai|pro|tech|fun|live|link|ltd|work|club|pub|run|cyou|cfd|sbs|pw|tk|ml|ga|cf|gq|ru|su|nl|fr|ca|au|kr|in|br|eu)\b|\*)", re.IGNORECASE)
 _NODE_KEYS = ("id", "name", "flag", "role", "subtitle", "x", "y", "trafficHost", "intraProbeKey", "intraMs")
 _EDGE_KEYS = ("id", "from", "to", "probeKey", "ipMask", "trafficKey", "trafficHost", "warnMs", "badMs", "staticMs")
-_SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag", "pageLayout")
+_SETTING_KEYS = ("autoDiscover", "autoHideRemoved", "showList", "edgeStyle", "showRouteTag", "pageLayout", "siteTitle", "siteSubtitle", "siteLogo")
+_SITE_LOGO_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]{16,40000}$")
 _PAGE_BLOCK_IDS = ("telemetry", "status", "filter", "workspace", "list", "footer")
 _KPI_KEYS = ("online", "inRate", "outRate", "anomalies", "totalTraffic")
 _WS_KEYS = ("routeRail", "topoLegend", "topoHint")
@@ -534,6 +535,19 @@ def sanitize_public_topology(topo):
             clean_settings["pageLayout"] = pl
         else:
             clean_settings.pop("pageLayout", None)
+    for sk, max_len in (("siteTitle", 40), ("siteSubtitle", 80)):
+        if sk in clean_settings:
+            sv = re.sub(r"[\x00-\x1f\x7f]", "", str(clean_settings.get(sk) or "")).strip()[:max_len]
+            if sv:
+                clean_settings[sk] = sv
+            else:
+                clean_settings.pop(sk, None)
+    if "siteLogo" in clean_settings:
+        lv = str(clean_settings.get("siteLogo") or "").strip()
+        if _SITE_LOGO_RE.match(lv):
+            clean_settings["siteLogo"] = lv
+        else:
+            clean_settings.pop("siteLogo", None)
     out = {"version": 2, "nodes": nodes, "edges": edges, "settings": clean_settings}
     if isinstance(topo.get("hiddenProbes"), list):
         out["hiddenProbes"] = [str(x)[:64] for x in topo["hiddenProbes"][:128] if isinstance(x, str)]
@@ -985,8 +999,8 @@ class Handler(BaseHTTPRequestHandler):
             raw_len = int(self.headers.get("Content-Length", "0") or "0")
         except ValueError:
             return self.send_json(400, {"ok": False, "error": "Invalid Content-Length"})
-        if raw_len < 0 or raw_len > 65536:
-            return self.send_json(413 if raw_len > 65536 else 400, {"ok": False, "error": "Invalid body length"})
+        if raw_len < 0 or raw_len > 131072:
+            return self.send_json(413 if raw_len > 131072 else 400, {"ok": False, "error": "Invalid body length"})
         try:
             body = json.loads(self.rfile.read(raw_len).decode("utf-8") or "{}") if raw_len else {}
         except Exception:

@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080d14">
-<script>try{if(localStorage.getItem('netdata_topo_theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#e9eef1');}}catch{}</script>
+<link rel="icon" id="site-favicon" href="">
+<script>try{if(localStorage.getItem('netdata_topo_theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#e9eef1');}var _b=JSON.parse(localStorage.getItem('netdata_topo_brand')||'null');if(_b){if(_b.t)document.title=_b.t;if(_b.l)document.getElementById('site-favicon')?.setAttribute('href',_b.l);}}catch{}</script>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Netdata 链路拓扑监控</title>
@@ -655,6 +656,8 @@
   [data-theme="light"] body { background: radial-gradient(circle at 18% 0%, #dbece7 0%, var(--bg) 52%); }
   [data-theme="light"] ::selection { color: #ffffff; }
   [data-theme="light"] .top { background: rgba(255, 255, 255, 0.88); border-bottom-color: #c9d6db; }
+  .brand-mark img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+  .brand-mark.has-logo { padding: 0; overflow: hidden; background: transparent; }
   [data-theme="light"] .brand-mark { background: rgba(8, 116, 94, 0.10); border-color: rgba(8, 116, 94, 0.28); color: #08745e; box-shadow: 0 2px 10px -2px rgba(8, 116, 94, 0.16); }
   [data-theme="light"] .conn-pill[data-state="online"] .dot { box-shadow: 0 0 6px rgba(8, 116, 94, 0.55); }
   [data-theme="light"] .btn-primary { background: #08745e; border-color: #08745e; color: #ffffff; }
@@ -945,11 +948,11 @@
 <header class="top">
   <div class="wrap top-inner">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
+      <span class="brand-mark" id="brand-mark" aria-hidden="true">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor"/><circle cx="7.5" cy="17" r="1" fill="currentColor"/></svg>
       </span>
       <div>
-        <div class="brand-title">Netdata 链路拓扑监控</div>
+        <div class="brand-title" id="brand-title">Netdata 链路拓扑监控</div>
         <div class="brand-sub" id="brand-sub">自动适配 Netdata 探测 · 点击节点或连线查看详情</div>
       </div>
     </div>
@@ -1297,6 +1300,7 @@
   }
 
   const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+  const SAFE_LOGO_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]{16,40000}$/;
   const SAFE_ROLES = new Set(['user', 'entry', 'relay', 'relay_exit', 'exit']);
   const cleanText = (v, maxLen = 80) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
 
@@ -1373,6 +1377,12 @@
       showRouteTag: typeof rawSet.showRouteTag === 'boolean' ? rawSet.showRouteTag : DEFAULT_CONFIG.settings.showRouteTag,
       pageLayout
     };
+    const stTitle = cleanText(rawSet.siteTitle, 40);
+    if (stTitle) settings.siteTitle = stTitle;
+    const stSub = cleanText(rawSet.siteSubtitle, 80);
+    if (stSub) settings.siteSubtitle = stSub;
+    const stLogo = typeof rawSet.siteLogo === 'string' ? rawSet.siteLogo.trim() : '';
+    if (SAFE_LOGO_RE.test(stLogo)) settings.siteLogo = stLogo;
     const seenNodeIds = new Set(), nodes = [];
     for (const n of parsed.nodes.slice(0, 64)) {
       if (!n || typeof n !== 'object') continue;
@@ -1456,7 +1466,10 @@
       .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
       .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     const bakedCfg = '/*__DEFAULT_CONFIG_START__*/\n  const DEFAULT_CONFIG = ' + safeJson.replace(/\n/g, '\n  ') + ';\n  /*__DEFAULT_CONFIG_END__*/';
-    const nextHtml = INITIAL_HTML.replace(markerRe, () => bakedCfg);
+    let nextHtml = INITIAL_HTML.replace(markerRe, () => bakedCfg);
+    if (config.settings.siteTitle) {
+      nextHtml = nextHtml.replace(/<title>[\s\S]*?<\/title>/, () => `<title>${esc(config.settings.siteTitle)}</title>`);
+    }
     const blob = new Blob([nextHtml], {type:'text/html;charset=utf-8'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -3517,11 +3530,72 @@
     }
   }
 
+  const DEFAULT_SITE_TITLE = 'Netdata 链路拓扑监控';
+  const DEFAULT_SITE_SUB = '自动适配 Netdata 探测 · 点击节点或连线查看详情';
+  const DEFAULT_BRAND_SVG = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor"/><circle cx="7.5" cy="17" r="1" fill="currentColor"/></svg>';
+  const DEFAULT_FAVICON_URL = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f1826"/><rect x="6" y="7" width="20" height="7" rx="2.5" fill="none" stroke="#5bb4f8" stroke-width="2.2"/><rect x="6" y="18" width="20" height="7" rx="2.5" fill="none" stroke="#4ade9f" stroke-width="2.2"/><circle cx="11" cy="10.5" r="1.4" fill="#5bb4f8"/><circle cx="11" cy="21.5" r="1.4" fill="#4ade9f"/></svg>');
+  function applySiteBranding() {
+    const title = config.settings?.siteTitle || DEFAULT_SITE_TITLE;
+    const sub = config.settings?.siteSubtitle || DEFAULT_SITE_SUB;
+    const logo = SAFE_LOGO_RE.test(config.settings?.siteLogo || '') ? config.settings.siteLogo : '';
+    if (document.title !== title) document.title = title;
+    const titleEl = byId('brand-title'), subEl = byId('brand-sub'), markEl = byId('brand-mark'), favEl = byId('site-favicon');
+    if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+    if (subEl && subEl.textContent !== sub && !subEl.dataset.runtimeOverride) subEl.textContent = sub;
+    if (markEl) {
+      if (logo) {
+        if (!markEl.classList.contains('has-logo') || markEl.querySelector('img')?.getAttribute('src') !== logo) {
+          markEl.classList.add('has-logo');
+          markEl.innerHTML = `<img src="${logo}" alt="Logo">`;
+        }
+      } else if (markEl.classList.contains('has-logo') || !markEl.querySelector('svg')) {
+        markEl.classList.remove('has-logo');
+        markEl.innerHTML = DEFAULT_BRAND_SVG;
+      }
+    }
+    if (favEl) {
+      const nextHref = logo || DEFAULT_FAVICON_URL;
+      if (favEl.getAttribute('href') !== nextHref) favEl.setAttribute('href', nextHref);
+    }
+    try {
+      if (config.settings?.siteTitle || logo) localStorage.setItem('netdata_topo_brand', JSON.stringify({t:title, l:logo}));
+      else localStorage.removeItem('netdata_topo_brand');
+    } catch {}
+  }
+  function compressLogoFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type.startsWith('image/')) return reject(new Error('请选择图片文件（PNG / JPG / WebP / SVG / ICO）'));
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const draw = (size, mime, q) => {
+            const cv = document.createElement('canvas');
+            cv.width = size; cv.height = size;
+            const ctx = cv.getContext('2d');
+            const scale = Math.min(size / img.naturalWidth, size / img.naturalHeight);
+            const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
+            ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+            return cv.toDataURL(mime, q);
+          };
+          let out = draw(128, 'image/png');
+          if (out.length > 36000) out = draw(128, 'image/webp', 0.86);
+          if (out.length > 36000) out = draw(96, 'image/webp', 0.8);
+          if (out.length > 36000) out = draw(64, 'image/png');
+          if (!SAFE_LOGO_RE.test(out)) return reject(new Error('图片压缩后仍过大，请换一张简洁图标'));
+          resolve(out);
+        } catch (err) { reject(err); } finally { URL.revokeObjectURL(url); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('无法读取该图片文件')); };
+      img.src = url;
+    });
+  }
   function getPageLayout() {
     config.settings.pageLayout = normalizePageLayout(config.settings.pageLayout, config.settings.showList);
     return config.settings.pageLayout;
   }
   function applyPageLayout(refitCanvas = false) {
+    applySiteBranding();
     const pl = getPageLayout();
     config.settings.showList = !pl.hidden.includes('list');
     const host = byId('page-blocks');
@@ -4745,7 +4819,34 @@
           </div>
         </div>`;
       }).join('');
+      const curLogo = SAFE_LOGO_RE.test(config.settings?.siteLogo || '') ? config.settings.siteLogo : '';
+      const brandCard = `<form class="pub-card" id="brand-form">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:.86rem">站点品牌（网站名 &amp; Logo）</strong>
+          <span style="font-size:.71rem;color:var(--dim)">同步网页标签页与左上角</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="brand-mark${curLogo ? ' has-logo' : ''}" id="brand-preview" style="width:42px;height:42px;border-radius:11px;flex-shrink:0">${curLogo ? `<img src="${curLogo}" alt="Logo">` : DEFAULT_BRAND_SVG}</span>
+          <div style="display:flex;flex-direction:column;gap:5px;min-width:0;flex:1">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn btn-xs btn-primary" id="brand-logo-pick">上传 Logo</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="brand-logo-clear"${curLogo ? '' : ' disabled'}>恢复默认图标</button>
+              <input type="file" id="brand-logo-file" accept="image/*" hidden>
+            </div>
+            <span style="font-size:.7rem;color:var(--dim)">支持 PNG / JPG / WebP / SVG / ICO，自动压缩为 128×128 安全位图</span>
+          </div>
+        </div>
+        <div class="ed-row">
+          <div class="field"><label>网站名称</label><input name="siteTitle" maxlength="40" value="${esc(config.settings?.siteTitle || '')}" placeholder="${esc(DEFAULT_SITE_TITLE)}"></div>
+          <div class="field"><label>顶部副标题（可选）</label><input name="siteSubtitle" maxlength="80" value="${esc(config.settings?.siteSubtitle || '')}" placeholder="${esc(DEFAULT_SITE_SUB)}"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="meta-line" id="brand-msg" style="font-size:.72rem"></span>
+          <button type="submit" class="btn btn-primary btn-xs">保存品牌设置</button>
+        </div>
+      </form>`;
       host.innerHTML = `<div class="ed-list">
+        ${brandCard}
         <div class="pub-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
             <strong style="font-size:.86rem">页面自由编排（对所有访客生效）</strong>
@@ -5052,6 +5153,35 @@
     };
     const enterPe = byId('ed-enter-page-edit');
     if (enterPe) enterPe.onclick = () => { closeDrawers(); setPageEditMode(true); };
+    const brandForm = byId('brand-form'), brandPick = byId('brand-logo-pick'), brandFile = byId('brand-logo-file'), brandClear = byId('brand-logo-clear'), brandMsg = byId('brand-msg');
+    if (brandPick && brandFile) brandPick.onclick = () => brandFile.click();
+    if (brandFile) brandFile.onchange = async () => {
+      const f = brandFile.files?.[0]; brandFile.value = '';
+      if (!f) return;
+      if (brandMsg) { brandMsg.style.color = 'var(--muted)'; brandMsg.textContent = '正在压缩处理 Logo…'; }
+      try {
+        const dataUrl = await compressLogoFile(f);
+        config.settings.siteLogo = dataUrl;
+        saveConfig(); applySiteBranding(); renderEditor();
+        const m = byId('brand-msg'); if (m) { m.style.color = 'var(--good-soft)'; m.textContent = 'Logo 已更新并同步保存 ✓'; }
+      } catch (err) {
+        if (brandMsg) { brandMsg.style.color = 'var(--bad)'; brandMsg.textContent = err.message || '上传失败'; }
+      }
+    };
+    if (brandClear) brandClear.onclick = () => {
+      delete config.settings.siteLogo;
+      saveConfig(); applySiteBranding(); renderEditor();
+      const m = byId('brand-msg'); if (m) { m.style.color = 'var(--good-soft)'; m.textContent = '已恢复默认图标 ✓'; }
+    };
+    if (brandForm) brandForm.onsubmit = ev => {
+      ev.preventDefault();
+      const fd = new FormData(brandForm);
+      const t = cleanText(fd.get('siteTitle'), 40), s = cleanText(fd.get('siteSubtitle'), 80);
+      if (t) config.settings.siteTitle = t; else delete config.settings.siteTitle;
+      if (s) config.settings.siteSubtitle = s; else delete config.settings.siteSubtitle;
+      saveConfig(); applySiteBranding();
+      if (brandMsg) { brandMsg.style.color = 'var(--good-soft)'; brandMsg.textContent = '网站名称已保存并同步给所有访客 ✓'; }
+    };
     host.querySelectorAll('[data-ed-preset]').forEach(btn => btn.onclick = () => applyLayoutPreset(btn.dataset.edPreset));
     host.querySelectorAll('[data-ed-blk-move]').forEach(btn => btn.onclick = () => {
       const pl = getPageLayout(), i = pl.order.indexOf(btn.dataset.edBlkMove), j = i + Number(btn.dataset.dir);
