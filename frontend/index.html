@@ -2725,13 +2725,17 @@
     return {d, pointAt};
   }
 
-  function placePillsOnCurves(edgeModels, vertical = false) {
+  function placePillsOnCurves(edgeModels, layout) {
+    const vertical = Boolean(layout?.vertical);
+    const nw = layout?.nw || NODE_W, nh = layout?.nh || NODE_H;
+    const nodeBoxes = layout?.pos ? [...layout.pos.values()].map(p => ({x1:p.x - 6, y1:p.y - 6, x2:p.x + nw + 6, y2:p.y + nh + 18})) : [];
     const samples = edgeModels.map(em => Array.from({length:19}, (_, k) => em.geom.pointAt((k + 1) / 20)));
     const placed = [];
     const candidates = vertical
-      ? [0.5, 0.32, 0.68, 0.23, 0.77, 0.41, 0.59, 0.18, 0.82]
-      : [0.5, 0.36, 0.64, 0.28, 0.72, 0.22, 0.78, 0.42, 0.58];
-    const dxLim = vertical ? 58 : 92, dyLim = vertical ? 32 : 32;
+      ? [0.5, 0.32, 0.68, 0.23, 0.77, 0.41, 0.59, 0.16, 0.84]
+      : [0.5, 0.36, 0.64, 0.28, 0.72, 0.20, 0.80, 0.42, 0.58, 0.14, 0.86];
+    const dxLim = vertical ? 58 : 92, dyLim = 32;
+    const phw = vertical ? 36 : 56, phh = 15;
     edgeModels.forEach((em, idx) => {
       let best = {score:-Infinity, pt:em.geom.pointAt(0.5)};
       for (const t of candidates) {
@@ -2749,7 +2753,13 @@
           const dx = Math.abs(pt.x - p.x), dy = Math.abs(pt.y - p.y);
           if (dx < dxLim && dy < dyLim) pillPenalty += 500 - (dx + dy * 2);
         }
-        const score = Math.min(minOtherLine, 48) * 3 - pillPenalty - Math.abs(t - 0.5) * 26;
+        let nodePenalty = 0;
+        for (const nb of nodeBoxes) {
+          const ox = Math.min(pt.x + phw, nb.x2) - Math.max(pt.x - phw, nb.x1);
+          const oy = Math.min(pt.y + phh, nb.y2) - Math.max(pt.y - phh, nb.y1);
+          if (ox > 0 && oy > 0) nodePenalty += 1400 + ox + oy * 2;
+        }
+        const score = Math.min(minOtherLine, 48) * 3 - pillPenalty - nodePenalty - Math.abs(t - 0.5) * 26;
         if (score > best.score) best = {score, pt};
       }
       em.geom.lx = best.pt.x; em.geom.ly = best.pt.y;
@@ -3140,7 +3150,7 @@
     }).filter(Boolean);
     if (nodes.some(n => getNodeIntraStatus(n))) maxArcY += 16;
     viewState.bounds = {minX: layout.minX || 0, minY: minArcY, w: layout.width, h: maxArcY - minArcY};
-    placePillsOnCurves(edgeModels, layout.vertical);
+    placePillsOnCurves(edgeModels, layout);
 
     const entriesWithUsers = new Set(groups.filter(g => nodeMap.get(g.from)?.role === 'user').map(g => g.to));
     let entryMarkup = '', edgePathMarkup = '', edgePillMarkup = '', nodeMarkup = '';
@@ -3267,7 +3277,7 @@
       </g>`;
     }
 
-    svg.innerHTML = `${defs}<g id="topo-viewport" transform="translate(${viewState.x},${viewState.y}) scale(${viewState.scale})">${entryMarkup}<g class="layer-paths">${edgePathMarkup}</g><g class="layer-flows">${flowMarkup}</g><g class="layer-pills">${edgePillMarkup}</g><g class="layer-nodes">${nodeMarkup}</g><path id="temp-wire" class="temp-wire" d=""/></g>`;
+    svg.innerHTML = `${defs}<g id="topo-viewport" transform="translate(${viewState.x},${viewState.y}) scale(${viewState.scale})">${entryMarkup}<g class="layer-paths">${edgePathMarkup}</g><g class="layer-flows">${flowMarkup}</g><g class="layer-nodes">${nodeMarkup}</g><g class="layer-pills">${edgePillMarkup}</g><path id="temp-wire" class="temp-wire" d=""/></g>`;
     lastHoverKey = ''; svg.classList.remove('has-hover');
     const rtp = byId('route-trace-panel'); if (rtp) rtp.hidden = true;
     if (!viewState.fitted && nodes.length) fitView();

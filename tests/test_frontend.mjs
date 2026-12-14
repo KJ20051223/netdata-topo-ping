@@ -55,6 +55,7 @@ assert.ok(html.includes('applySiteBranding') && html.includes('compressLogoFile'
 assert.ok(html.includes('.edge-g[data-state="warn"].hi .edge-path') && html.includes('.edge-g[data-state="bad"].hi .edge-path'), 'highlighted warn/bad edges must preserve their status color');
 assert.ok(html.includes('rttDispState') && html.includes('tcpFailState') && html.includes('lossState') && html.includes('class="pill-loss"'), 'rtt, tcp failure, and icmp loss must be colored independently');
 assert.ok(html.includes('window.__PREFETCH') && html.includes('hydrateLiveSnapshot') && html.includes('const PERIOD = 5000'), 'head prefetch, 0ms snapshot hydrate, and 5s low-CPU poll must be present');
+assert.ok(html.includes('nodePenalty') && html.indexOf('<g class="layer-pills">') > html.indexOf('<g class="layer-nodes">'), 'edge pills must avoid node boxes and render above node cards');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
 const port = 18923;
