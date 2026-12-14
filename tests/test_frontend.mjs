@@ -54,6 +54,7 @@ assert.ok(html.includes('cloneInitialFallback') && html.includes('!viewState.fit
 assert.ok(html.includes('applySiteBranding') && html.includes('compressLogoFile') && html.includes('id="site-favicon"') && html.includes('id="brand-form"'), 'custom site logo and title branding UI must be present');
 assert.ok(html.includes('.edge-g[data-state="warn"].hi .edge-path') && html.includes('.edge-g[data-state="bad"].hi .edge-path'), 'highlighted warn/bad edges must preserve their status color');
 assert.ok(html.includes('rttDispState') && html.includes('tcpFailState') && html.includes('lossState') && html.includes('class="pill-loss"'), 'rtt, tcp failure, and icmp loss must be colored independently');
+assert.ok(html.includes('window.__PREFETCH') && html.includes('hydrateLiveSnapshot') && html.includes('const PERIOD = 5000'), 'head prefetch, 0ms snapshot hydrate, and 5s low-CPU poll must be present');
 
 // 3. Test demo/preview_server.js handles POST /api/probes/topology, bad JSON, bad URI, and hides token/host
 const port = 18923;

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080d14">
 <link rel="icon" id="site-favicon" href="">
-<script>try{if(localStorage.getItem('netdata_topo_theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#e9eef1');}var _b=JSON.parse(localStorage.getItem('netdata_topo_brand')||'null');if(_b){if(_b.t)document.title=_b.t;if(_b.l)document.getElementById('site-favicon')?.setAttribute('href',_b.l);}}catch{}</script>
+<script>try{if(localStorage.getItem('netdata_topo_theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#e9eef1');}var _b=JSON.parse(localStorage.getItem('netdata_topo_brand')||'null');if(_b){if(_b.t)document.title=_b.t;if(_b.l)document.getElementById('site-favicon')?.setAttribute('href',_b.l);}if(location.protocol!=='file:'&&navigator.onLine!==false){var _pf=function(u){return fetch(u,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;});};window.__PREFETCH={meta:_pf('/api/probes/meta'),main:_pf('/api/v3/data?contexts=portcheck.status%7Cportcheck.latency%7Cping.host_packets&after=-300&points=60&group_by=instance,dimension&time_group=avg&tier=0&options=minify'),rtt:_pf('/api/v3/data?contexts=ping.host_rtt&after=-300&points=60&group_by=instance,dimension&time_group=avg&tier=0&options=minify'),tr:_pf('/api/v3/data?contexts=tunnel.traffic&after=-30&points=30&group_by=instance,dimension&time_group=avg&tier=0&options=minify')};}}catch{}</script>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>Netdata 链路拓扑监控</title>
@@ -1285,7 +1285,7 @@
     ]
   };
   /*__DEFAULT_CONFIG_END__*/
-  const PERIOD = 2000, RETRY_BASE_MS = 5000, HISTORY_STEP_S = 5, TIMEOUT = 14000, RECENT_SECONDS = 300;
+  const PERIOD = 5000, RETRY_BASE_MS = 5000, HISTORY_STEP_S = 5, TIMEOUT = 14000, RECENT_SECONDS = 300;
   const TCP_METRICS = ['rtt','probe','failure'];
   const standalone = location.protocol === 'file:';
   const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Singapore', hourCycle:'h23', hour:'2-digit', minute:'2-digit'});
@@ -1622,9 +1622,17 @@
     if (standalone || demoMode || metaInFlight) return;
     metaInFlight = true;
     try {
-      const res = await fetch('/api/probes/meta', {cache:'no-store'});
-      if (!res.ok) return;
-      const data = await res.json(); lastMetaFetch = Date.now();
+      let data = null;
+      if (window.__PREFETCH?.meta) {
+        const p = window.__PREFETCH.meta; window.__PREFETCH.meta = null;
+        data = await p;
+      }
+      if (!data) {
+        const res = await fetch('/api/probes/meta', {cache:'no-store'});
+        if (!res.ok) return;
+        data = await res.json();
+      }
+      lastMetaFetch = Date.now();
       const prevSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
       if (Array.isArray(data.agents)) {
         serverMeta.agents = data.agents;
@@ -2092,13 +2100,21 @@
     }
     const lim = setTimeout(abort, 6000);
     try {
-      const params = new URLSearchParams({
-        contexts:'tunnel.traffic', after:'-30', points:'30',
-        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
-      });
-      const res = await fetch('/api/v3/data?' + params, {signal:deadline.signal, headers:trafficAuthHeaders(), cache:'no-store'});
-      if (!res.ok) return;
-      const parsed = parseTrafficJson(await res.json());
+      let json = null;
+      if (window.__PREFETCH?.tr) {
+        const p = window.__PREFETCH.tr; window.__PREFETCH.tr = null;
+        json = await p;
+      }
+      if (!json) {
+        const params = new URLSearchParams({
+          contexts:'tunnel.traffic', after:'-30', points:'30',
+          group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+        });
+        const res = await fetch('/api/v3/data?' + params, {signal:deadline.signal, headers:trafficAuthHeaders(), cache:'no-store'});
+        if (!res.ok) return;
+        json = await res.json();
+      }
+      const parsed = parseTrafficJson(json);
       if (!parsed || !parsed.size) return;
       trafficState.available = true;
       trafficState.live.clear();
@@ -2302,6 +2318,7 @@
     };
   }
 
+  let expectIcmpRtt = true;
   async function query(seconds, signal, customPoints = null) {
     const deadline = new AbortController();
     const abort = () => deadline.abort();
@@ -2315,18 +2332,28 @@
         after:String(-seconds), points:String(pts),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
-      const response = await fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'});
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const parsed = parseData(await response.json());
+      const rp = new URLSearchParams({
+        contexts:'ping.host_rtt', after:String(-seconds), points:String(pts),
+        group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
+      });
+      const usePrefetch = seconds === RECENT_SECONDS && pts === 60 && window.__PREFETCH;
+      const pfMain = usePrefetch && window.__PREFETCH.main ? (p => { window.__PREFETCH.main = null; return p; })(window.__PREFETCH.main) : null;
+      const pfRtt = usePrefetch && window.__PREFETCH.rtt ? (p => { window.__PREFETCH.rtt = null; return p; })(window.__PREFETCH.rtt) : null;
+      const mainP = pfMain || fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'}).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+      const rttP = pfRtt || (expectIcmpRtt ? fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null) : null);
+      const mainJson = await mainP;
+      if (!mainJson) {
+        const res = await fetch('/api/v3/data?' + params, {signal:deadline.signal, cache:'no-store'});
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var parsed = parseData(await res.json());
+      } else {
+        var parsed = parseData(mainJson);
+      }
+      expectIcmpRtt = Boolean(parsed.icmpOnlyKeys?.length);
       if (parsed.icmpOnlyKeys?.length) {
         try {
-          const rp = new URLSearchParams({
-            contexts:'ping.host_rtt', after:String(-seconds), points:String(pts),
-            group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
-          });
-          const rRes = await fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'});
-          if (rRes.ok) {
-            const rJson = await rRes.json();
+          const rJson = (rttP ? await rttP : null) || await fetch('/api/v3/data?' + rp, {signal:deadline.signal, cache:'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null);
+          if (rJson) {
             const rLabels = rJson?.result?.labels || [], rData = rJson?.result?.data || [];
             const rByTime = new Map(rData.filter(r => Array.isArray(r) && Number.isFinite(r[0])).map(r => [r[0] * 1000, r]));
             for (const key of parsed.icmpOnlyKeys) {
@@ -5368,7 +5395,7 @@
     if (!histories.has(selected)) { historyPhase = 'loading'; renderAll(); }
     updateButtons();
     try {
-      const result = await query(selected * 60, ctrl.signal);
+      const result = await query(selected * 60, ctrl.signal, RANGES[selected]?.points || 60);
       void fetchTrafficHistory(selected, ctrl.signal).then(() => { if (activeSelection) renderDetailDrawer(); });
       if (ctrl.signal.aborted || selected !== range) return;
       recordHistory(selected, result, true);
@@ -5439,18 +5466,67 @@
     return {...snap, start: minStart, end, series: mergedSeries, discovered: new Set(liveRing.discovered), hostMap: new Map(liveRing.hostMap)};
   }
 
+  const LIVE_SNAP_KEY = 'netdata_topo_snap_v1';
+  let initialSynced = false;
+  function saveLiveSnapshot() {
+    try {
+      const vals = {};
+      for (const [k, v] of Object.entries(values)) {
+        if (v && (v.rtt?.value != null || v.probe?.value != null)) vals[k] = {rtt:v.rtt?.value ?? null, probe:v.probe?.value ?? null, failure:v.failure?.value ?? null};
+      }
+      const tr = [...trafficState.live.values()].slice(0, 48).map(t => ({id:t.id, tunnel:t.tunnel, host:t.host, inKbps:t.inKbps, outKbps:t.outKbps, totalKbps:t.totalKbps}));
+      const vol = trafficState.volAllByHost.size ? {sinceTs:trafficState.sinceTs, byHost:Object.fromEntries(trafficState.volAllByHost)} : null;
+      localStorage.setItem(LIVE_SNAP_KEY, JSON.stringify({ts:Date.now(), vals, tr, vol}));
+    } catch {}
+  }
+  function hydrateLiveSnapshot() {
+    if (standalone || demoMode || !config.nodes.length) return false;
+    try {
+      const raw = JSON.parse(localStorage.getItem(LIVE_SNAP_KEY) || 'null');
+      if (!raw || !raw.ts || (Date.now() - raw.ts) > 600000 || !raw.vals || !Object.keys(raw.vals).length) return false;
+      for (const [k, v] of Object.entries(raw.vals)) {
+        values[k] = {rtt:{value:v.rtt, stale:false}, probe:{value:v.probe, stale:false}, failure:{value:v.failure, stale:false}};
+      }
+      if (Array.isArray(raw.tr) && raw.tr.length) {
+        trafficState.available = true;
+        trafficState.live.clear(); trafficState.byHost.clear();
+        for (const rec of raw.tr) {
+          trafficState.live.set(rec.id, rec);
+          if (!trafficState.byHost.has(rec.host)) trafficState.byHost.set(rec.host, {host:rec.host, inKbps:0, outKbps:0, totalKbps:0, items:[]});
+          const agg = trafficState.byHost.get(rec.host);
+          agg.inKbps += rec.inKbps; agg.outKbps += rec.outKbps; agg.totalKbps += rec.totalKbps; agg.items.push(rec);
+        }
+      }
+      if (raw.vol?.byHost) {
+        trafficState.sinceTs = Number(raw.vol.sinceTs) || 0;
+        trafficState.volAllByHost.clear();
+        for (const [h, v] of Object.entries(raw.vol.byHost)) trafficState.volAllByHost.set(h, v);
+      }
+      attempted = true;
+      setConnection('online', '已秒开 · 同步中');
+      const lu = byId('last-update'); if (lu) lu.textContent = '更新于 ' + clockSeconds.format(raw.ts) + ' · UTC+8';
+      return true;
+    } catch { return false; }
+  }
+
   async function update() {
     clearTimeout(timer);
     if (standalone || demoMode || document.hidden || !navigator.onLine) return;
     if (liveRequest) { restart = true; return; }
     const ctrl = new AbortController();
-    const isInitialLoad = !attempted;
+    const isInitialLoad = !initialSynced;
     liveRequest = ctrl; updateButtons();
     if (!isInitialLoad) { void updateHistory(); void updateBaseline(); void fetchTraffic24h(); }
     try {
       const prevTrafficSig = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',');
       const useIncr = !manualRefresh && liveRing.end !== null && lastUpdate > 0 && (Date.now() - lastUpdate < 20000);
-      const [rawResult] = await Promise.all([query(useIncr ? 30 : RECENT_SECONDS, ctrl.signal), fetchTrafficLive(ctrl.signal)]);
+      let rawResult;
+      if (isInitialLoad) {
+        void fetchTrafficLive(ctrl.signal).then(() => { if (!ctrl.signal.aborted && attempted) renderAll(false, false); });
+        rawResult = await query(RECENT_SECONDS, ctrl.signal, 60);
+      } else {
+        [rawResult] = await Promise.all([query(useIncr ? 30 : RECENT_SECONDS, ctrl.signal, useIncr ? 30 : 60), fetchTrafficLive(ctrl.signal)]);
+      }
       const result = mergeLiveRing(rawResult, !useIncr);
       const trafficChanged = [...trafficState.live.values()].map(t => `${t.id}:${Math.round(t.totalKbps)}`).join(',') !== prevTrafficSig;
       if (ctrl.signal.aborted) return;
@@ -5465,7 +5541,7 @@
         void fetchServerMeta();
       }
       const changed = pruned || [...discoveredKeys].sort().join(',') !== prevSig;
-      latestSnapshot = result; attempted = true;
+      latestSnapshot = result; attempted = true; initialSynced = true;
       let fresh = 0;
       const tracked = getTrackedProbeKeys();
       for (const key of tracked) {
@@ -5489,6 +5565,7 @@
       if (fresh < activeProbeCount) setConnection('partial', '采样不完整', fresh ? '部分链路暂无最新 TCP 探测结果。' : 'Netdata 暂无活跃 TCP 探测结果，将继续读取。');
       else setConnection('online', '数据源已连接');
       renderAll(changed, !(changed || isNewBucket || trafficChanged));
+      if (fresh) saveLiveSnapshot();
       if (isInitialLoad) {
         setTimeout(() => void updateHistory(), 150);
         setTimeout(() => void fetchTraffic24h(), 500);
@@ -6430,7 +6507,7 @@
     setConnection('offline', '本地预览', '页面以本地文件打开，实时数据需从部署站点读取。', '<button type="button" class="btn btn-primary" id="load-demo-btn">加载演示数据预览</button>');
     renderAll(true); updateButtons();
   } else if (!navigator.onLine) offline();
-  else { syncAdminUi(); if (probeMgr.token) void verifyAdminToken(probeMgr.token, true); renderAll(true); void fetchServerMeta(); void update(); }
+  else { syncAdminUi(); if (probeMgr.token) void verifyAdminToken(probeMgr.token, true); hydrateLiveSnapshot(); renderAll(true); void fetchServerMeta(); void update(); }
 })();
 </script>
 </body>
