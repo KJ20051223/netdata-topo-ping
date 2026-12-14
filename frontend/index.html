@@ -344,6 +344,7 @@
   .mini-metrics { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; border-top: 1px solid rgba(100, 130, 168, 0.14); padding-top: 9px; }
   .mini-metrics dt { font-size: .7rem; color: var(--dim); }
   .mini-metrics dd { font: 600 .9rem/1.3 var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .mini-metrics dd[data-state]:not([data-state=""]) { color: var(--tone, var(--fg)); }
   .mini-metrics dd[data-muted="1"] { color: var(--dim); font-weight: 500; }
   .mini-rtt { color: var(--tone, var(--good-soft)); font-size: 1.05rem !important; }
   .badge {
@@ -2509,8 +2510,22 @@
       : TCP_METRICS.some(m => current[m] === null) ? 'unknown' : 'good';
     const history = histories.get(range);
     const totals = history?.totals[key] || {probes:0, failures:0, sent:0, lost:0};
+    const rttDispState = rttState || (Number.isFinite(entry.rtt?.value) ? 'good' : (attempted ? 'unknown' : 'loading'));
+    const tcpFailPct = totals.probes > 0 ? (100 * totals.failures / totals.probes) : null;
+    const lossPct = totals.sent > 0 ? (100 * totals.lost / totals.sent) : null;
+    const tcpFailState = metricLevel('failure', tcpFailPct);
+    const lossState = metricLevel('failure', lossPct);
+    const isIcmpLoss = (serverMeta.probes.get(key)?.mode === 'icmp') || (totals.sent > 0 && totals.lost > 0 && (!totals.probes || totals.failures === 0));
+    const failNoun = isIcmpLoss ? '丢包' : '失败';
+    const issueTag = failState && Number.isFinite(current.failure) && current.failure > 0
+      ? (isIcmpLoss ? '丢' : '败') + (current.failure >= 10 ? Math.round(current.failure) : num(current.failure, 1)) + '%'
+      : '';
+    const reasons = [];
+    if (rttState) reasons.push(rttState === 'bad' ? '延迟过高' : '延迟偏高');
+    if (failState) reasons.push(failNoun);
     return {
-      state, rttState, failState, stale, thresholds,
+      state, rttState, rttDispState, failState, tcpFailState, lossState, issueTag,
+      reasonText: reasons.join('+'), stale, thresholds,
       rtt: entry.rtt?.value ?? null,
       probe: entry.probe?.value ?? null,
       recentFailure: entry.failure?.value ?? null,
@@ -2728,16 +2743,20 @@
       }
       return {state:'good', rttText:'静态连线', count:group.items.length, rtt:null, stale:false};
     }
-    let worst = 'loading', sumRtt = 0, rttCnt = 0, anyStale = false;
+    let worst = 'loading', worstRtt = 'loading', worstFail = '', sumRtt = 0, rttCnt = 0, anyStale = false, issueTag = '';
     for (const e of probes) {
       const s = getProbeStatus(e.probeKey);
       if (STATE_RANK[s.state] > STATE_RANK[worst]) worst = s.state;
+      const rs = s.rttDispState || s.state;
+      if (STATE_RANK[rs] > STATE_RANK[worstRtt]) worstRtt = rs;
+      if (s.failState && (STATE_RANK[s.failState] > (STATE_RANK[worstFail] || 0))) { worstFail = s.failState; issueTag = s.issueTag || issueTag; }
+      else if (!issueTag && s.issueTag) issueTag = s.issueTag;
       if (Number.isFinite(s.rtt)) { sumRtt += s.rtt; rttCnt++; }
       if (s.stale) anyStale = true;
     }
     const avg = rttCnt ? sumRtt / rttCnt : null;
     const rttText = avg === null ? (worst === 'loading' ? '读取中' : '— ms') : (avg >= 100 ? Math.round(avg) : num(avg, avg < 10 ? 1 : 0)) + ' ms';
-    return {state: worst, rttText, count: group.items.length, rtt: avg, stale: anyStale};
+    return {state: worst, rttState: worstRtt, failState: worstFail, issueTag, rttText, count: group.items.length, rtt: avg, stale: anyStale};
   }
 
   function getNodeIntraStatus(node) {
@@ -2976,19 +2995,22 @@
         const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
         const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
         const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : m.state === 'good' ? 'arr-good' : 'arr-def';
-        const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
+        const rttSt = m.rttState || m.state;
+        const labelColor = m.stale ? pal.pillMuted : rttSt === 'bad' ? pal.pillBad : rttSt === 'warn' ? pal.pillWarn : rttSt === 'good' ? pal.pillGood : pal.pillMuted;
+        const lossColor = m.failState === 'bad' ? pal.pillBad : m.failState === 'warn' ? pal.pillWarn : pal.pillMuted;
+        const lossSuffix = m.issueTag ? (layout.vertical ? ` ${m.issueTag}` : ` · ${m.issueTag}`) : '';
         const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
         const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
         const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
         const vTrafficText = edgeTraffic ? shortRate(edgeTraffic.totalKbps) : '';
         const fromName = nodeMap.get(g.from)?.name || g.from, toName = nodeMap.get(g.to)?.name || g.to;
         const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
-        const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
-        const topText = m.rttText + multiSuffix;
+        const fullText = routePrefix + m.rttText + multiSuffix + lossSuffix + trafficSuffix;
+        const topText = m.rttText + multiSuffix + lossSuffix;
         const pillW = layout.vertical
           ? Math.max(44, Math.max(topText.length * 6.8, vTrafficText.length * 6.2) + 14)
           : Math.max(60, fullText.length * 7.9 + 22);
-        const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
+        const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${lossSuffix}${trafficSuffix}`;
         const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
         const pathG = svg.querySelector(`.edge-g[data-edge-id="${CSS.escape(g.id)}"]`);
         if (pathG) {
@@ -3003,8 +3025,9 @@
           pillG.classList.toggle('active', isActive);
           const rect = pillG.querySelector('.edge-pill-bg');
           if (rect) { rect.setAttribute('x', (-pillW / 2).toFixed(1)); rect.setAttribute('width', pillW.toFixed(1)); }
-          const rttSpan = pillG.querySelector('.pill-rtt'), trSpan = pillG.querySelector('.pill-tr');
+          const rttSpan = pillG.querySelector('.pill-rtt'), lossSpan = pillG.querySelector('.pill-loss'), trSpan = pillG.querySelector('.pill-tr');
           if (rttSpan) { rttSpan.textContent = m.rttText; rttSpan.setAttribute('fill', labelColor); }
+          if (lossSpan) { lossSpan.textContent = lossSuffix; lossSpan.setAttribute('fill', lossColor); }
           if (trSpan) trSpan.textContent = layout.vertical ? vTrafficText : trafficSuffix;
         }
         const flowWrap = svg.querySelector(`.flow-dot-wrap[data-edge-id="${CSS.escape(g.id)}"]`);
@@ -3178,7 +3201,10 @@
       const isActive = activeSelection?.type === 'edge' && activeSelection.id === g.id;
       const isUserEdge = nodeMap.get(g.from)?.role === 'user' && !isDeviceUser(nodeMap.get(g.from));
       const arr = m.state === 'bad' ? 'arr-bad' : m.state === 'warn' ? 'arr-warn' : m.state === 'good' ? 'arr-good' : 'arr-def';
-      const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
+      const rttSt = m.rttState || m.state;
+      const labelColor = m.stale ? pal.pillMuted : rttSt === 'bad' ? pal.pillBad : rttSt === 'warn' ? pal.pillWarn : rttSt === 'good' ? pal.pillGood : pal.pillMuted;
+      const lossColor = m.failState === 'bad' ? pal.pillBad : m.failState === 'warn' ? pal.pillWarn : pal.pillMuted;
+      const lossSuffix = m.issueTag ? (layout.vertical ? ` ${m.issueTag}` : ` · ${m.issueTag}`) : '';
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
       const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
@@ -3186,14 +3212,14 @@
       const fromName = nodeMap.get(g.from)?.name || g.from;
       const toName = nodeMap.get(g.to)?.name || g.to;
       const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
-      const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
-      const topText = m.rttText + multiSuffix;
+      const fullText = routePrefix + m.rttText + multiSuffix + lossSuffix + trafficSuffix;
+      const topText = m.rttText + multiSuffix + lossSuffix;
       const isStacked = Boolean(layout.vertical && edgeTraffic);
       const pillW = layout.vertical
         ? Math.max(44, Math.max(topText.length * 6.8, vTrafficText.length * 6.2) + 14)
         : Math.max(60, fullText.length * 7.9 + 22);
       const pillH = isStacked ? 28 : layout.vertical ? 20 : 26;
-      const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${trafficSuffix}`;
+      const routeTitle = `${fromName} → ${toName} · ${m.rttText}${multiSuffix}${lossSuffix}${trafficSuffix}`;
       const rttAttr = Number.isFinite(m.rtt) ? m.rtt.toFixed(2) : '';
       edgePathMarkup += `<g class="edge-g${isUserEdge ? ' edge-user' : ''}${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-rtt="${rttAttr}" data-route="${esc(routeTitle)}" data-state="${m.state}" data-flow="${isUserEdge ? 'idle' : flowTier(edgeTraffic)}">
         <path class="edge-hit" d="${geom.d}"/>
@@ -3206,8 +3232,8 @@
         flowMarkup += `<g class="flow-dot-wrap" data-edge-id="${esc(g.id)}"${fl.active ? '' : ' style="display:none"'}>${mkDot('flow-dot-in', fl.active ? fl.inSpec : null, '0;1')}${mkDot('flow-dot-out', fl.active ? fl.outSpec : null, '1;0')}</g>`;
       }
       const pillInner = isStacked
-        ? `<text class="edge-pill-text" x="0" y="-5.2" font-size="11"><tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}</text><text class="edge-pill-text" x="0" y="6.8" font-size="9.8"><tspan class="pill-tr" fill="${pal.pillTr}" font-weight="550">${esc(vTrafficText)}</tspan></text>`
-        : `<text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="${pal.pillPrefix}" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-tr" fill="${pal.pillTr}" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>`;
+        ? `<text class="edge-pill-text" x="0" y="-5.2" font-size="11"><tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-loss" fill="${lossColor}" font-weight="600">${esc(lossSuffix)}</tspan></text><text class="edge-pill-text" x="0" y="6.8" font-size="9.8"><tspan class="pill-tr" fill="${pal.pillTr}" font-weight="550">${esc(vTrafficText)}</tspan></text>`
+        : `<text class="edge-pill-text" x="0" y="0.5">${routePrefix ? `<tspan fill="${pal.pillPrefix}" font-weight="500" font-size="11.5">${esc(routePrefix)}</tspan>` : ''}<tspan class="pill-rtt" fill="${labelColor}">${esc(m.rttText)}</tspan>${multiSuffix ? `<tspan fill="${pal.pillMuted}" font-weight="500">${esc(multiSuffix)}</tspan>` : ''}<tspan class="pill-loss" fill="${lossColor}" font-weight="600" font-size="11">${esc(lossSuffix)}</tspan><tspan class="pill-tr" fill="${pal.pillTr}" font-weight="500" font-size="11">${esc(trafficSuffix)}</tspan></text>`;
       edgePillMarkup += `<g class="edge-pill-g${isActive ? ' active' : ''}" data-edge-id="${esc(g.id)}" data-from="${esc(g.from)}" data-to="${esc(g.to)}" data-route="${esc(routeTitle)}" data-state="${m.state}" transform="translate(${geom.lx.toFixed(1)},${geom.ly.toFixed(1)})">
         <rect class="edge-pill-bg" x="${(-pillW / 2).toFixed(1)}" y="${(-pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH}" rx="${isStacked ? 9 : pillH / 2}"/>
         ${pillInner}
@@ -3278,16 +3304,17 @@
       for (const e of edges) {
         const card = grid.querySelector(`.mini-card[data-edge-uid="${CSS.escape(e.id)}"]`);
         if (!card) continue;
-        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rttDispState:'good', tcpFailState:'', lossState:'', reasonText:'', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
         const badge = card.querySelector('.badge');
-        if (badge) { badge.dataset.state = st.state; badge.lastChild.textContent = STATE_LABELS[st.state] || '未知'; }
+        const badgeLbl = (STATE_LABELS[st.state] || '未知') + (st.reasonText ? ' · ' + st.reasonText : '');
+        if (badge) { badge.dataset.state = st.state; badge.lastChild.textContent = badgeLbl; }
         const rttEl = card.querySelector('.mini-rtt');
         const hasStaticMs = !e.probeKey && Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0;
         const staticTxt = hasStaticMs ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
-        if (rttEl) { rttEl.dataset.state = st.rttState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt); }
+        if (rttEl) { rttEl.dataset.state = st.rttDispState || st.state; rttEl.textContent = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : (e.probeKey ? '—' : staticTxt); }
         const failEl = card.querySelector('[data-mini-fail]'), lossEl = card.querySelector('[data-mini-loss]');
-        if (failEl) { failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : (hasStaticMs ? '0.00%' : '—'); failEl.dataset.muted = hasStaticMs ? '1' : '0'; }
-        if (lossEl) { lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : (hasStaticMs ? '0.00%' : '—'); lossEl.dataset.muted = hasStaticMs ? '1' : '0'; }
+        if (failEl) { failEl.textContent = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : (hasStaticMs ? '0.00%' : '—'); failEl.dataset.muted = hasStaticMs ? '1' : '0'; failEl.dataset.state = st.tcpFailState || ''; }
+        if (lossEl) { lossEl.textContent = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : (hasStaticMs ? '0.00%' : '—'); lossEl.dataset.muted = hasStaticMs ? '1' : '0'; lossEl.dataset.state = st.lossState || ''; }
       }
     } else {
       lastMiniStructSig = miniSig;
@@ -3296,7 +3323,7 @@
         const e = edges[idx];
         const from = nodeMap.get(e.from), to = nodeMap.get(e.to);
         if (!from || !to) continue;
-        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
+        const st = e.probeKey ? getProbeStatus(e.probeKey) : {state:'good', rttDispState:'good', tcpFailState:'', lossState:'', reasonText:'', rtt:null, totals:{probes:0,failures:0,sent:0,lost:0}};
         const pairId = e.from + '->' + e.to;
         const hasStaticMs = !e.probeKey && Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0;
         const staticTxt = hasStaticMs ? '~' + num(Number(e.staticMs), 1) + ' ms' : '静态';
@@ -3304,18 +3331,19 @@
         const failStr = st.totals.probes ? ratio(st.totals.failures, st.totals.probes) + '%' : (hasStaticMs ? '0.00%' : '—');
         const lossStr = st.totals.sent ? ratio(st.totals.lost, st.totals.sent) + '%' : (hasStaticMs ? '0.00%' : '—');
         const mutedAttr = hasStaticMs ? ' data-muted="1"' : '';
+        const badgeLbl = (STATE_LABELS[st.state] || '未知') + (st.reasonText ? ' · ' + st.reasonText : '');
         const sortBtns = canSort
           ? `<span class="mini-sort"><span class="mini-drag-grip" title="按住拖拽排序">⋮⋮</span><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="-1" aria-label="前移"${idx === 0 ? ' disabled' : ''}>‹</button><button type="button" class="mini-sort-btn" data-move-mini="${esc(e.id)}" data-dir="1" aria-label="后移"${idx >= edges.length - 1 ? ' disabled' : ''}>›</button></span>`
           : '';
         html += `<div role="button" tabindex="0" class="mini-card"${canSort ? ' draggable="true"' : ''} data-edge-uid="${esc(e.id)}" data-open-edge="${esc(pairId)}" data-probe-key="${esc(e.probeKey || '')}">
           <div class="mini-card-top">
             <span class="mini-route">${flagSvgHtml(from.flag, 15, 10)} ${esc(from.name)} <span class="arr">→</span> ${flagSvgHtml(to.flag, 15, 10)} ${esc(to.name)}</span>
-            <span class="mini-card-right">${sortBtns}<span class="badge" data-state="${st.state}"><span class="dot"></span>${STATE_LABELS[st.state] || '未知'}</span></span>
+            <span class="mini-card-right">${sortBtns}<span class="badge" data-state="${st.state}"><span class="dot"></span>${esc(badgeLbl)}</span></span>
           </div>
           <dl class="mini-metrics">
-            <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttState || st.state}">${rttStr}</dd></div>
-            <div><dt>TCP 失败率</dt><dd data-mini-fail${mutedAttr}>${failStr}</dd></div>
-            <div><dt>ICMP 丢包率</dt><dd data-mini-loss${mutedAttr}>${lossStr}</dd></div>
+            <div><dt>建连/Ping 耗时 (60s)</dt><dd class="mini-rtt" data-state="${st.rttDispState || st.state}">${rttStr}</dd></div>
+            <div><dt>TCP 失败率</dt><dd data-mini-fail data-state="${st.tcpFailState || ''}"${mutedAttr}>${failStr}</dd></div>
+            <div><dt>ICMP 丢包率</dt><dd data-mini-loss data-state="${st.lossState || ''}"${mutedAttr}>${lossStr}</dd></div>
           </dl>
         </div>`;
       }
@@ -3921,8 +3949,8 @@
             return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="${esc(e.probeKey || '')}">
               <div><div class="ed-item-title">${e.from === node.id ? '→' : '←'} ${peer ? flagSvgHtml(peer.flag, 15, 10) + ' ' + esc(peer.name) : '?'}</div>
               <div class="ed-item-sub">探测键: ${esc(e.probeKey || '无')} · ${esc(e.ipMask || '—')}</div></div>
-              <div style="display:flex;align-items:center;gap:8px"><div><div style="font:640 .96rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${st.state}">${rtt}</div>
-              <div class="ed-item-sub">${STATE_LABELS[st.state] || '未知'}</div></div><span style="color:var(--dim);font-size:1rem">›</span></div>
+              <div style="display:flex;align-items:center;gap:8px"><div><div style="font:640 .96rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${st.rttDispState || st.state}">${rtt}</div>
+              <div class="ed-item-sub" style="color:var(--tone,var(--dim))" data-state="${st.state !== 'good' ? st.state : ''}">${(STATE_LABELS[st.state] || '未知') + (st.reasonText ? ' · ' + st.reasonText : '')}</div></div><span style="color:var(--dim);font-size:1rem">›</span></div>
             </button>`;
           }).join('') + '</div></div>';
       };
@@ -4012,14 +4040,14 @@
         : '近 60 秒成功建连平均';
     body.innerHTML = `${probeTabs}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <span class="badge" data-state="${st.state}"><span class="dot"></span>当前状态：${STATE_LABELS[st.state] || '未知'}</span>
+        <span class="badge" data-state="${st.state}"><span class="dot"></span>当前状态：${STATE_LABELS[st.state] || '未知'}${st.reasonText ? `（${esc(st.reasonText)}）` : ''}</span>
         <span class="meta-line">${st.stale ? '旧数据（等待重连）' : `实时采样 · ${latestSnapshot?.stepMs ? Math.round(latestSnapshot.stepMs / 1000) : 1} 秒粒度`}</span>
       </div>
       <dl class="kpi-grid">
-        <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>${thNote}</small></div>
-        <div class="kpi-box"><dt>最近探测结果</dt><dd data-state="${st.probe === 'timeout' || st.probe === 'failed' ? 'warn' : 'good'}" style="color:var(--tone,var(--fg))">${probeText}</dd><small>近 5 分钟失败率 ${Number.isFinite(st.recentFailure) ? num(st.recentFailure, 2) + '%' : '—'}</small></div>
-        <div class="kpi-box"><dt>TCP 连接失败率 (${RANGES[range].label})</dt><dd>${failPct}</dd><small>${failDesc}</small></div>
-        <div class="kpi-box"><dt>ICMP 丢包率 (${RANGES[range].label})</dt><dd>${lossPct}</dd><small>${lossDesc}</small></div>
+        <div class="kpi-box"><dt>TCP 建连耗时 (60s 均值)</dt><dd style="color:var(--tone,var(--good-soft))" data-state="${st.rttDispState || st.state}">${num(st.rtt, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>${thNote}</small></div>
+        <div class="kpi-box"><dt>最近探测结果</dt><dd data-state="${st.probe === 'timeout' || st.probe === 'failed' ? 'bad' : (st.failState || 'good')}" style="color:var(--tone,var(--fg))">${probeText}</dd><small>近 5 分钟失败/丢包率 <span data-state="${st.failState || ''}" style="color:var(--tone,inherit);font-weight:600">${Number.isFinite(st.recentFailure) ? num(st.recentFailure, 2) + '%' : '—'}</span></small></div>
+        <div class="kpi-box"><dt>TCP 连接失败率 (${RANGES[range].label})</dt><dd data-state="${st.tcpFailState || ''}" style="color:var(--tone,var(--fg))">${failPct}</dd><small>${failDesc}</small></div>
+        <div class="kpi-box"><dt>ICMP 丢包率 (${RANGES[range].label})</dt><dd data-state="${st.lossState || ''}" style="color:var(--tone,var(--fg))">${lossPct}</dd><small>${lossDesc}</small></div>
       </dl>
       <div class="chart-card">
         <div class="chart-card-head">
