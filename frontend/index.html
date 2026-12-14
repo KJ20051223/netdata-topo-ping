@@ -272,6 +272,12 @@
   .edge-g[data-state="bad"] .edge-path { stroke: rgba(251, 113, 133, 0.86); }
   .edge-g:hover .edge-path, .edge-g.active .edge-path, .edge-g.hi .edge-path { stroke: #7dd3fc; stroke-width: 2.4; }
   .edge-g.hi-main .edge-path { stroke: #a5e3ff; stroke-width: 2.9; }
+  .edge-g[data-state="good"]:hover .edge-path, .edge-g[data-state="good"].active .edge-path, .edge-g[data-state="good"].hi .edge-path { stroke: #4ade9f; }
+  .edge-g[data-state="good"].hi-main .edge-path { stroke: #6ee7b7; }
+  .edge-g[data-state="warn"]:hover .edge-path, .edge-g[data-state="warn"].active .edge-path, .edge-g[data-state="warn"].hi .edge-path { stroke: #fbbf24; }
+  .edge-g[data-state="warn"].hi-main .edge-path { stroke: #fcd34d; }
+  .edge-g[data-state="bad"]:hover .edge-path, .edge-g[data-state="bad"].active .edge-path, .edge-g[data-state="bad"].hi .edge-path { stroke: #fb7185; }
+  .edge-g[data-state="bad"].hi-main .edge-path { stroke: #fda4af; }
   .edge-pill-g { cursor: pointer; }
   .edge-pill-bg {
     fill: #0b121e; stroke: rgba(100, 128, 166, 0.52); stroke-width: 1.15;
@@ -280,6 +286,9 @@
   .edge-pill-g:hover .edge-pill-bg, .edge-pill-g.active .edge-pill-bg, .edge-pill-g.hi .edge-pill-bg {
     fill: #122136; stroke: rgba(125, 198, 255, 0.95); stroke-width: 1.45;
   }
+  .edge-pill-g[data-state="good"]:hover .edge-pill-bg, .edge-pill-g[data-state="good"].active .edge-pill-bg, .edge-pill-g[data-state="good"].hi .edge-pill-bg { stroke: rgba(74, 222, 159, 0.92); }
+  .edge-pill-g[data-state="warn"]:hover .edge-pill-bg, .edge-pill-g[data-state="warn"].active .edge-pill-bg, .edge-pill-g[data-state="warn"].hi .edge-pill-bg { stroke: rgba(251, 191, 36, 0.95); }
+  .edge-pill-g[data-state="bad"]:hover .edge-pill-bg, .edge-pill-g[data-state="bad"].active .edge-pill-bg, .edge-pill-g[data-state="bad"].hi .edge-pill-bg { stroke: rgba(251, 113, 133, 0.95); }
   .edge-pill-text { font: 600 12.5px/1 var(--mono); dominant-baseline: central; text-anchor: middle; }
   .topo-svg.has-hover .edge-g:not(.hi),
   .topo-svg.has-hover .edge-pill-g:not(.hi) { opacity: 0.14; }
@@ -692,10 +701,19 @@
   [data-theme="light"] .edge-g[data-state="good"] .edge-path { stroke: rgba(8, 116, 94, 0.56); }
   [data-theme="light"] .edge-g[data-state="warn"] .edge-path { stroke: rgba(151, 81, 10, 0.82); }
   [data-theme="light"] .edge-g[data-state="bad"] .edge-path { stroke: rgba(168, 69, 98, 0.86); }
-  [data-theme="light"] .edge-g:hover .edge-path, [data-theme="light"] .edge-g.active .edge-path, [data-theme="light"] .edge-g.hi .edge-path { stroke: #08745e; }
-  [data-theme="light"] .edge-g.hi-main .edge-path { stroke: #065f4d; }
+  [data-theme="light"] .edge-g:hover .edge-path, [data-theme="light"] .edge-g.active .edge-path, [data-theme="light"] .edge-g.hi .edge-path { stroke: #475569; }
+  [data-theme="light"] .edge-g.hi-main .edge-path { stroke: #334155; }
+  [data-theme="light"] .edge-g[data-state="good"]:hover .edge-path, [data-theme="light"] .edge-g[data-state="good"].active .edge-path, [data-theme="light"] .edge-g[data-state="good"].hi .edge-path { stroke: #08745e; }
+  [data-theme="light"] .edge-g[data-state="good"].hi-main .edge-path { stroke: #065f4d; }
+  [data-theme="light"] .edge-g[data-state="warn"]:hover .edge-path, [data-theme="light"] .edge-g[data-state="warn"].active .edge-path, [data-theme="light"] .edge-g[data-state="warn"].hi .edge-path { stroke: #b45309; }
+  [data-theme="light"] .edge-g[data-state="warn"].hi-main .edge-path { stroke: #92400e; }
+  [data-theme="light"] .edge-g[data-state="bad"]:hover .edge-path, [data-theme="light"] .edge-g[data-state="bad"].active .edge-path, [data-theme="light"] .edge-g[data-state="bad"].hi .edge-path { stroke: #be123c; }
+  [data-theme="light"] .edge-g[data-state="bad"].hi-main .edge-path { stroke: #9f1239; }
   [data-theme="light"] .edge-pill-bg { fill: rgba(244, 248, 249, 0.94); stroke: #c9d6db; }
-  [data-theme="light"] .edge-pill-g:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g.active .edge-pill-bg, [data-theme="light"] .edge-pill-g.hi .edge-pill-bg { fill: #e5eff0; stroke: #08745e; }
+  [data-theme="light"] .edge-pill-g:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g.active .edge-pill-bg, [data-theme="light"] .edge-pill-g.hi .edge-pill-bg { fill: #e5eff0; stroke: #475569; }
+  [data-theme="light"] .edge-pill-g[data-state="good"]:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="good"].active .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="good"].hi .edge-pill-bg { stroke: #08745e; }
+  [data-theme="light"] .edge-pill-g[data-state="warn"]:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="warn"].active .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="warn"].hi .edge-pill-bg { fill: #fef7e6; stroke: #b45309; }
+  [data-theme="light"] .edge-pill-g[data-state="bad"]:hover .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="bad"].active .edge-pill-bg, [data-theme="light"] .edge-pill-g[data-state="bad"].hi .edge-pill-bg { fill: #fdf0f3; stroke: #be123c; }
   [data-theme="light"] .node-traffic-badge { fill: #275faa; }
   [data-theme="light"] .port-handle { fill: #ffffff; stroke: #08745e; }
   [data-theme="light"] .temp-wire { stroke: #08745e; }
